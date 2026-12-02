@@ -573,6 +573,26 @@ footer .linkbtn:hover { color: var(--ink); }
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------- catalog explorations ---------- */
+.explore {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px 40px; margin: 44px 0 0;
+}
+.explore.single { grid-template-columns: minmax(0, 1fr); }
+.explore .chart { border-top: 1px solid var(--hair); padding-top: 16px; }
+.explore .chart:hover { border-top-color: var(--line); }
+.explore .aside { margin-top: 8px; }
+.explore .explore-mark { transition: opacity 160ms var(--ease), filter 160ms var(--ease); }
+.explore .plot:hover .explore-mark { opacity: .58; }
+.explore .plot .explore-mark:hover { opacity: 1; }
+.explore .explore-mark:hover rect { stroke: var(--ink); stroke-width: 1; }
+@media (max-width: 760px) {
+  .explore { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .explore .explore-mark { transition: none; }
+}
 </style>
 </head>
 <body>
@@ -664,6 +684,19 @@ footer .linkbtn:hover { color: var(--ink); }
           <ul class="notes" id="notes"></ul>
         </div>
       </div>
+    </section>
+
+    <section class="explore" id="explore" aria-label="More catalog insights" hidden>
+      <figure class="chart" id="price-bands">
+        <h2>Price distribution</h2>
+        <svg class="plot" id="chart-price-bands" role="img"></svg>
+        <p class="aside" id="price-bands-aside"></p>
+      </figure>
+      <figure class="chart" id="price-movement">
+        <h2>How far prices moved</h2>
+        <svg class="plot" id="chart-price-movement" role="img"></svg>
+        <p class="aside" id="price-movement-aside"></p>
+      </figure>
     </section>
   </main>
 
@@ -1659,6 +1692,79 @@ footer .linkbtn:hover { color: var(--ink); }
     }
   });
 
+
+  /* ---------- additional catalog charts ---------- */
+  function drawExplorations() {
+    var section = $('explore'), priceFigure = $('price-bands'), moveFigure = $('price-movement');
+    var values = pricedNow.map(function (r) { return r.lastPrice; })
+      .filter(function (v) { return Number.isFinite(v) && v >= 0; }).sort(numAsc);
+    var moves = multi ? rows.reduce(function (out, r) {
+      if (!r.comparable || r.mixed || r.lastPrice == null) return out;
+      var first = r.cells.slice(0, L).find(function (c) { return c && c[0] != null; });
+      if (first && first[0] > 0) {
+        var pct = (r.lastPrice / first[0] - 1) * 100;
+        if (Number.isFinite(pct)) out.push(pct);
+      }
+      return out;
+    }, []) : [];
+    priceFigure.hidden = !values.length;
+    moveFigure.hidden = !moves.length;
+    section.hidden = !values.length && !moves.length;
+    section.classList.toggle('single', !values.length || !moves.length);
+    if (values.length) {
+      var svg = $('chart-price-bands'), W = plotWidth(svg), H = 180, base = 143;
+      // Anchor the equal-width bands to the bulk of the catalog, with an explicit open-ended tail.
+      var step = niceStep(Math.max(1, quantile(values, .75) * 2), 5);
+      var counts = [0, 0, 0, 0, 0];
+      values.forEach(function (v) { counts[Math.min(4, Math.floor(v / step))]++; });
+      var max = Math.max.apply(null, counts), band = (W - 20) / counts.length;
+      var label = function (i) {
+        var lower = round2(i * step);
+        return i === 4 ? lower + '+' : lower + '–' + round2((i + 1) * step);
+      };
+      var body = '<line class="axis" x1="10" x2="' + (W - 10) + '" y1="' + base + '" y2="' + base + '"/>';
+      counts.forEach(function (count, i) {
+        var x = 10 + i * band, width = Math.min(54, band * .66), height = count / max * 108;
+        var tip = label(i) + ' ' + mainCurrency + ': ' + count + ' products';
+        body += '<g class="explore-mark"><title>' + esc(tip) + '</title>' +
+          '<rect x="' + (x + (band - width) / 2) + '" y="' + (base - height) + '" width="' + width + '" height="' + height + '" rx="3" fill="var(--drop)"/>' +
+          '<text class="val" x="' + (x + band / 2) + '" y="' + (base - height - 7) + '" text-anchor="middle">' + count + '</text>' +
+          '<text x="' + (x + band / 2) + '" y="' + (base + 19) + '" text-anchor="middle">' + esc(label(i)) + '</text></g>';
+      });
+      setPlot(svg, W, H, body, false);
+      svg.setAttribute('aria-label', 'Latest prices in ' + mainCurrency + '. ' + counts.map(function (n, i) { return label(i) + ': ' + n; }).join('; '));
+      $('price-bands-aside').textContent = values.length + ' readable latest prices in ' + mainCurrency +
+        '. Bands include their lower bound; the last includes all higher prices.';
+    }
+    if (moves.length) {
+      var svg2 = $('chart-price-movement'), W2 = plotWidth(svg2), H2 = 180;
+      var bins = [
+        {label: '≤ −10%', color: 'var(--drop)', n: 0},
+        {label: '−10% to 0%', color: 'var(--drop)', n: 0},
+        {label: 'Unchanged', color: 'var(--line)', n: 0},
+        {label: '0% to +10%', color: 'var(--rise)', n: 0},
+        {label: '≥ +10%', color: 'var(--rise)', n: 0}
+      ];
+      moves.forEach(function (p) {
+        // Allow for floating-point representation at the ten-percent boundaries.
+        bins[p <= -10 + 1e-9 ? 0 : p < 0 ? 1 : p === 0 ? 2 : p < 10 - 1e-9 ? 3 : 4].n++;
+      });
+      var max2 = Math.max.apply(null, bins.map(function (b) { return b.n; }));
+      var left = 103, right = 42, span = W2 - left - right, body2 = '';
+      bins.forEach(function (b, i) {
+        var y = 16 + i * 32, w = b.n / max2 * span;
+        body2 += '<g class="explore-mark"><title>' + esc(b.label + ': ' + b.n + ' products') + '</title>' +
+          '<text class="lbl" x="0" y="' + (y + 4) + '">' + esc(b.label) + '</text>' +
+          '<rect x="' + left + '" y="' + (y - 8) + '" width="' + span + '" height="16" rx="3" fill="var(--surface-subtle)"/>' +
+          '<rect x="' + left + '" y="' + (y - 8) + '" width="' + w + '" height="16" rx="3" fill="' + b.color + '"/>' +
+          '<text class="val" x="' + (left + w + 7) + '" y="' + (y + 4) + '">' + b.n + '</text></g>';
+      });
+      setPlot(svg2, W2, H2, body2, false);
+      svg2.setAttribute('aria-label', 'Price movement from first readable price to latest. ' + bins.map(function (b) { return b.label + ': ' + b.n; }).join('; '));
+      $('price-movement-aside').textContent = moves.length + ' comparable products with a readable earlier and latest price. Inner bands exclude their endpoints.';
+    }
+  }
+
   var resizeTimer;
   function drawAll(initial) {
     var animOv = !!initial && !anim.overview;
@@ -1666,6 +1772,7 @@ footer .linkbtn:hover { color: var(--ink); }
     drawOverview(animOv);
     drawRestock(false);
     render(false);
+    drawExplorations();
   }
   window.addEventListener('resize', function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(function () { drawAll(false); }, 120); });
 
