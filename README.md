@@ -32,7 +32,7 @@ ScrapingStore saves each collection as a separate run in SQLite, together with t
 
 - **A one-page HTML report** that opens offline, with no external scripts, styles or fonts, in light and dark themes. The first sentence says what changed in the latest run, and each count in it filters the table and dims unrelated dots below. Under it, three charts with synchronized hover crosshairs show how much a typical price has moved since the first run, how many prices dropped or rose in each run, and how much was in stock. The table has one row per product and one column per run, showing price drops ▼, rises ▲, sold-out stretches and unreadable prices, with `/` keyboard search and reduced-motion-safe animations. Below it are current prices by category, a histogram of how long products stayed sold out, and notes on degraded runs and products that stopped appearing. Download CSV exports the rows you filtered.
 - **Careful comparisons.** The summary only compares the last two runs, and only products with a stable ID, the same way `diff` does. If a price changed across a run that couldn't read it, the report marks it ▽ or △ instead of guessing which run it changed in.
-- **Data checks (`smells`).** Flags placeholder images, stock that alternates by position, prices that all end in `.99`, identical timestamps, missing product IDs, and a shifted price distribution compared with the last complete run.
+- **Data checks (`smells`).** Flags placeholder images, stock read from "Add to Basket" button text, stock that alternates by position, prices that all end in `.99`, identical timestamps, missing product IDs, and a shifted price distribution compared with the last complete run.
 - **A CLI built around runs:** `scrape` (`collect`), `runs` (`log`), `inspect-run` (`show`), `diff`, `blame`, `reparse`, `smells`, `doctor`, `demo`, `generate-report` (`report`), `export`, `serve` and `tui`. Runs can be named by short ID, `@latest` or `@prev`.
 - **Adapters and transports.** Oxylabs sandbox, Schema.org JSON-LD, TOML recipes and a seeded `MockMarket`, fetched over HTTP (with ETag), a Playwright browser, or replayed from the archive. `--type auto` tries HTTP first and falls back to the browser.
 
@@ -61,6 +61,12 @@ scrapingstore smells
 scrapingstore reparse @latest
 scrapingstore doctor
 scrapingstore serve --open
+```
+
+The sandbox's listing pages don't show stock, so a plain `scrape` saves it as `Unknown`. To read it from each product's own page (one extra request per product, spaced by `--delay`):
+
+```bash
+scrapingstore scrape --pages 2 --delay 1.5 --stock-from-details
 ```
 
 For storefronts that need JavaScript, install Chromium for Playwright:

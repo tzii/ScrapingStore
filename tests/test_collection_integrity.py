@@ -59,7 +59,10 @@ def test_price_contract(raw, expected, status):
     "raw, expected",
     [
         ("Not in stock", "Out of Stock"),
-        ("Currently unavailable. Add to basket", "Unknown"),
+        # Purchase buttons are not stock evidence, so they neither confirm nor contradict.
+        ("Currently unavailable. Add to basket", "Out of Stock"),
+        ("Add to Basket", "Unknown"),
+        ("Add to cart", "Unknown"),
         ("In stock and out of stock", "Unknown"),
         ("In Stock", "In Stock"),
     ],

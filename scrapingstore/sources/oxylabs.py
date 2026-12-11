@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Optional, Union
+from dataclasses import dataclass
+from typing import List, Optional, Union
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Tag
@@ -53,17 +54,31 @@ def extract_price(card: Tag) -> ParsedPrice:
     return ParsedPrice(None, None, "missing")
 
 
-def _extract_category(card: Tag, image_url: Optional[str]) -> Optional[str]:
+def _extract_categories(card: Tag, image_url: Optional[str]) -> Optional[List[str]]:
+    """Every category tag on the card, in order; the image-path genre only as a fallback."""
     if card.get("data-category"):
         raw = str(card.get("data-category")).strip()
         if raw:
-            return raw
+            return [raw]
     cat_el = card.select_one("[data-category], .category, .genre, .category-wrapper")
     if cat_el:
-        raw = str(cat_el.get("data-category") or cat_el.get_text(" ", strip=True)).strip()
+        if cat_el.get("data-category"):
+            return [str(cat_el.get("data-category")).strip()]
+        # The sandbox renders each tag as its own child element: <p class="category">
+        # <span>Action</span><span>Platformer</span></p>. Joining their text would turn
+        # three tags into one ("Action Platformer").
+        tags = [
+            child.get_text(" ", strip=True)
+            for child in cat_el.find_all(True, recursive=False)
+            if child.name not in ("style", "script") and child.get_text(strip=True)
+        ]
+        if tags:
+            return tags
+        raw = cat_el.get_text(" ", strip=True)
         if raw:
-            return raw
-    return infer_genre_from_image_url(image_url)
+            return [raw]
+    genre = infer_genre_from_image_url(image_url)
+    return [genre] if genre else None
 
 
 def _extract_rating(card: Tag) -> Optional[float]:
@@ -116,16 +131,14 @@ def parse_card(card: Tag, listing_url: str) -> Product:
             or availability_element.get("content")
             or availability_element.get_text(" ", strip=True)
         )
+        availability, reason = availability_signal(raw_availability)
     else:
-        controls = card.select("button, a:not(.card-header)")
-        raw_availability = " ".join(
-            c.get_text(" ", strip=True)
-            for c in controls
-            if not c.has_attr("disabled") and c.get("aria-disabled") != "true"
-        )
-    availability, reason = availability_signal(raw_availability)
+        # No stock field on the card. Purchase buttons are shown whether or not the item
+        # is in stock, so they are not evidence: record Unknown rather than guess.
+        raw_availability = ""
+        availability, reason = "Unknown", "listing card shows no availability"
     image_url = extract_image_url(card, listing_url)
-    category = _extract_category(card, image_url)
+    categories = _extract_categories(card, image_url)
     rating = _extract_rating(card)
 
     return Product(
@@ -141,7 +154,8 @@ def parse_card(card: Tag, listing_url: str) -> Product:
         source_id=str(source_id) if source_id else None,
         product_url=product_url,
         image_url=image_url,
-        category=category,
+        category=categories[0] if categories else None,
+        categories=categories,
         rating=rating,
         parser_version=PARSER_VERSION,
     )
@@ -180,6 +194,56 @@ def parse_page(content: Union[str, bytes], url: str, number: int) -> PageResult:
     return result
 
 
+_SCHEMA_AVAILABILITY = {"instock": "In Stock", "outofstock": "Out of Stock"}
+
+
+@dataclass(frozen=True)
+class DetailAvailability:
+    """Stock read from a product's own detail page."""
+
+    availability: str
+    raw: Optional[str]
+    reason: Optional[str]
+    title: Optional[str]
+
+
+def parse_detail_availability(content: Union[str, bytes]) -> DetailAvailability:
+    """Read stock from a sandbox detail page.
+
+    The page states it twice: machine-readable in <meta property="og:availability"
+    content="InStock|OutOfStock"> and as visible text in <p class="availability">. Both
+    must agree; anything else is Unknown with the reason recorded.
+    """
+    raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
+    soup = BeautifulSoup(raw_bytes.decode("utf-8", errors="replace"), "html.parser")
+    info = soup.select_one(".product-info-wrapper")
+    title_el = info.select_one("h2.title") if info else None
+    title = title_el.get_text(" ", strip=True) if title_el else None
+    metas = soup.select("meta[property='og:availability']")
+    meta_raw = str(metas[0].get("content") or "").strip() if len(metas) == 1 else ""
+    visible_el = info.select_one("p.availability") if info else None
+    visible_raw = visible_el.get_text(" ", strip=True) if visible_el else ""
+    evidence = "; ".join(
+        part
+        for part in (
+            f"og:availability={meta_raw}" if meta_raw else "",
+            f"text={visible_raw}" if visible_raw else "",
+        )
+        if part
+    )
+    from_meta = _SCHEMA_AVAILABILITY.get(meta_raw.casefold())
+    from_text, _ = availability_signal(visible_raw)
+    if from_meta is None:
+        return DetailAvailability(
+            "Unknown", evidence or None, "detail page has no og:availability", title
+        )
+    if visible_raw and from_text != from_meta:
+        return DetailAvailability(
+            "Unknown", evidence, "detail page availability fields disagree", title
+        )
+    return DetailAvailability(from_meta, evidence, None, title)
+
+
 class OxylabsAdapter:
     """Default adapter for Oxylabs Sandbox E-commerce."""
 
@@ -192,3 +256,6 @@ class OxylabsAdapter:
 
     def parse_page(self, content: Union[str, bytes], url: str, number: int) -> PageResult:
         return parse_page(content, url, number)
+
+    def parse_detail_availability(self, content: Union[str, bytes]) -> DetailAvailability:
+        return parse_detail_availability(content)

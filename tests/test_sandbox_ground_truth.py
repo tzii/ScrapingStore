@@ -16,8 +16,12 @@ from typing import Any, Dict, List
 
 import pytest
 
+from scrapingstore.ledger.database import HISTORY_VERSION
 from scrapingstore.ledger.models import Product
 from scrapingstore.sources.oxylabs import OxylabsAdapter
+from scrapingstore.sources.results import ScrapeRunResult, clean_products
+from scrapingstore.transport.archive import reparse_run
+from scrapingstore.transport.details import collect_detail_stock
 from scripts.sandbox_truth import build_expected, render
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -122,19 +126,77 @@ def test_listing_field_matches_ground_truth(parsed, field):
     _compare(parsed, field)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="v3.0 reads 'Add to Basket' as In Stock: 32/64 wrong (16/32 on page 1)",
-)
-def test_listing_stock_matches_ground_truth(parsed):
-    _compare(parsed, "availability")
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="v3.0 joins the category tags into one string, e.g. 'Action Platformer 3D' (0/64)",
-)
 def test_listing_categories_match_ground_truth_as_sets(parsed):
     _compare(parsed, "categories")
+
+
+def test_listing_category_is_the_first_tag(parsed):
+    assert all(parsed[t["id"]].category == t["categories"][0] for t in EXPECTED)
+
+
+def test_listing_stock_is_unknown_not_guessed_from_buttons(parsed):
+    """The cards show no stock, only an 'Add to Basket' button on every product (v3.0 read
+    that as In Stock: 32/64 wrong, 16/32 on page 1)."""
+    assert {p.availability for p in parsed.values()} == {"Unknown"}
+    assert {p.availability_raw for p in parsed.values()} == {None}
+    assert {p.availability_reason for p in parsed.values()} == {
+        "listing card shows no availability"
+    }
+
+
+class FixtureSession:
+    """Serves the saved detail pages by URL, like requests.Session.get would."""
+
+    def __init__(self) -> None:
+        self.headers: Dict[str, str] = {}
+        self.requested: List[str] = []
+
+    def get(self, url: str, timeout: float) -> Any:
+        self.requested.append(url)
+        product_id = url.rsplit("/", 1)[-1]
+        response = type("Response", (), {})()
+        response.status_code = 200
+        response.content = (FIXTURES / "products" / f"{product_id}.html").read_bytes()
+        response.headers = {}
+        return response
+
+
+def _listing_run() -> ScrapeRunResult:
+    run = ScrapeRunResult(LISTING_URL, 2, "static")
+    adapter = OxylabsAdapter()
+    for page in (1, 2):
+        raw = (FIXTURES / "listing" / f"page-{page}.html").read_bytes()
+        run.pages.append(adapter.parse_page(raw, _listing_url(page), page))
+    return run.finish("page_limit")
+
+
+def test_detail_page_stock_matches_ground_truth():
+    run = _listing_run()
+    session = FixtureSession()
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=session)  # type: ignore[arg-type]
+    assert session.requested == [t["url"] for t in EXPECTED]
+    _compare({p.source_id: p for p in run.products if p.source_id}, "availability")
+    assert {d.status for d in run.detail_pages} == {"success"}
+    assert run.manifest()["detail_pages"]["succeeded"] == 64
+
+
+def test_detail_page_stock_is_reproduced_by_reparse_from_archived_html(db_manager):
+    run = _listing_run()
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=FixtureSession())  # type: ignore[arg-type]
+    products = clean_products(run.products)
+    for product in products:
+        product.last_run_id = run.run_id
+    run.accepted_products = len(products)
+    db_manager.save_collection(
+        products,
+        {**run.manifest(), "history_version": HISTORY_VERSION},
+        raw_pages=run.raw_pages,
+        extra_blobs=run.raw_detail_pages,
+    )
+
+    result = reparse_run(db_manager, run.run_id, apply=True)
+
+    assert result["parser_diff"]["availability_changed"] == 0
+    reparsed = db_manager.get_run_products(result["new_run_id"])
+    _compare({p.source_id: p for p in reparsed if p.source_id}, "availability")
+    _compare({p.source_id: p for p in reparsed if p.source_id}, "categories")

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from scrapingstore import PARSER_VERSION
@@ -12,7 +12,13 @@ from scrapingstore.ledger.database import HISTORY_VERSION, DatabaseManager
 from scrapingstore.ledger.models import Product
 from scrapingstore.sources.base import SourceAdapter
 from scrapingstore.sources.oxylabs import OxylabsAdapter
-from scrapingstore.sources.results import PageResult, ScrapeRunResult, clean_products
+from scrapingstore.sources.results import (
+    DetailPageResult,
+    PageResult,
+    ScrapeRunResult,
+    clean_products,
+)
+from scrapingstore.transport.details import apply_detail_availability, supports_detail_stock
 
 
 class ArchiveTransport:
@@ -74,7 +80,44 @@ class ArchiveTransport:
             raise ValueError(f"Collection run {run_id!r} has no archived raw HTML blobs to reparse")
 
         replayed.finish(str(manifest.get("stop_reason", "source_end")))
+        self._replay_detail_pages(manifest, replayed)
         return replayed
+
+    def _replay_detail_pages(self, manifest: Dict[str, Any], replayed: ScrapeRunResult) -> None:
+        """Re-read stock from the archived detail pages of a --stock-from-details run."""
+        section = manifest.get("detail_pages")
+        if not isinstance(section, dict):
+            return
+        replayed.configuration["stock_source"] = "detail_pages"
+        products = {p.source_key: p for p in replayed.products}
+        for entry in section.get("pages", []):
+            detail = DetailPageResult(
+                str(entry.get("source_key", "")),
+                str(entry.get("url", "")),
+                status=str(entry.get("status", "failed")),
+                http_status=entry.get("http_status"),
+                attempts=int(entry.get("attempts", 0) or 0),
+                errors=list(entry.get("errors", [])),
+            )
+            replayed.detail_pages.append(detail)
+            product = products.get(detail.source_key)
+            sha = entry.get("raw_blob_sha256")
+            raw = self.db.get_raw_blob(sha) if sha else None
+            if product is None or detail.status != "success":
+                continue
+            if raw is None or not supports_detail_stock(self.adapter):
+                detail.status = "failed"
+                detail.errors = ["raw_blob_missing: detail page HTML was not archived"]
+                product.availability = "Unknown"
+                product.availability_reason = "archived detail page missing"
+                continue
+            detail.set_raw_html(raw)
+            detail.elapsed_ms = 0.0
+            apply_detail_availability(product, detail, raw, self.adapter)
+
+
+def _category_tags(p: Product) -> List[str]:
+    return list(p.categories or ([p.category] if p.category else []))
 
 
 def _has_real_image(p: Product) -> bool:
@@ -103,6 +146,7 @@ def reparse_run(
     prices_recovered = 0
     prices_changed = 0
     availability_changed = 0
+    categories_changed = 0
 
     for key, new_p in new_by_key.items():
         old_p = old_by_key.get(key)
@@ -118,6 +162,8 @@ def reparse_run(
             prices_changed += 1
         if old_p.availability != new_p.availability:
             availability_changed += 1
+        if _category_tags(old_p) != _category_tags(new_p):
+            categories_changed += 1
 
     committed_run_id: Optional[str] = None
     if apply:
@@ -126,7 +172,12 @@ def reparse_run(
             prod.last_run_id = replayed.run_id
         replayed.accepted_products = len(new_products)
         manifest = {**replayed.manifest(), "history_version": HISTORY_VERSION}
-        db.save_collection(new_products, manifest, raw_pages=replayed.raw_pages)
+        db.save_collection(
+            new_products,
+            manifest,
+            raw_pages=replayed.raw_pages,
+            extra_blobs=replayed.raw_detail_pages,
+        )
         committed_run_id = replayed.run_id
 
     return {
@@ -141,6 +192,7 @@ def reparse_run(
             "prices_recovered": prices_recovered,
             "prices_changed": prices_changed,
             "availability_changed": availability_changed,
+            "categories_changed": categories_changed,
         },
         "applied": apply,
         "new_run_id": committed_run_id,

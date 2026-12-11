@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import webbrowser
 from enum import Enum
 from pathlib import Path
@@ -16,12 +17,12 @@ from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
-from scrapingstore import __version__
+from scrapingstore import PARSER_VERSION, __version__
 from scrapingstore.analytics.comparison import compare_observations, format_diff_summary
 from scrapingstore.cli.server import serve_report
 from scrapingstore.cli.tui import run_tui
 from scrapingstore.config import get_settings
-from scrapingstore.io_utils import atomic_write_text
+from scrapingstore.io_utils import atomic_write_text, utc_now
 from scrapingstore.ledger.database import HISTORY_VERSION, DatabaseManager
 from scrapingstore.logger import get_logger, setup_logger
 from scrapingstore.quality.gates import evaluate_quality_gate
@@ -36,6 +37,7 @@ from scrapingstore.sources.results import PageResult, ScrapeRunResult, clean_pro
 from scrapingstore.transport.archive import reparse_run
 from scrapingstore.transport.browser import BrowserScraper
 from scrapingstore.transport.collector import AutoScraper, BaseScraper
+from scrapingstore.transport.details import collect_detail_stock, supports_detail_stock
 from scrapingstore.transport.http import StaticScraper
 from scrapingstore.transport.rate_limit import check_robots_txt
 
@@ -143,7 +145,7 @@ def _persist_collection(
 
     # Quality gate check against prior complete runs
     prior = db.list_runs(limit=10)
-    gate = evaluate_quality_gate(products, prior_runs=prior)
+    gate = evaluate_quality_gate(products, prior_runs=prior, parser_version=PARSER_VERSION)
     run.quality_gate = gate
     if not gate["passed"]:
         run.degraded_reasons.extend(gate["reasons"])
@@ -156,6 +158,7 @@ def _persist_collection(
             products,
             manifest,
             raw_pages=run.raw_pages if archive_html else None,
+            extra_blobs=run.raw_detail_pages if archive_html else None,
         )
     except Exception as exc:
         persistence_error = exc
@@ -263,11 +266,26 @@ def scrape(
     ),
     page_budget: int = typer.Option(200, min=1, help="Hard page budget, including --all"),
     run_timeout: float = typer.Option(1800, min=1, help="Run deadline in seconds"),
+    stock_from_details: bool = typer.Option(
+        False,
+        "--stock-from-details",
+        help=(
+            "Read stock from each product's detail page (one extra request per product, "
+            "spaced by --delay). Without it, stock the listing does not show is saved as Unknown."
+        ),
+    ),
 ):
     """Collect product pages, check the result, save the run and build the report."""
     max_pages = None if all_pages else pages
     settings = get_settings()
     target_url = url or settings.base_url
+    if stock_from_details and (
+        source == SourceKind.mock or not supports_detail_stock(_resolve_adapter(source, recipe))
+    ):
+        raise typer.BadParameter(
+            "--stock-from-details needs a source with a detail-page parser (oxylabs)",
+            param_hint="--stock-from-details",
+        )
     db = DatabaseManager()
     scraper = None
     run = ScrapeRunResult(target_url, max_pages, scraper_type.value)
@@ -324,8 +342,23 @@ def scrape(
                 )
                 scraper.page_budget = page_budget
                 scraper.run_timeout = run_timeout
+                scraper_deadline = time.monotonic() + run_timeout
                 with progress:
                     run = scraper.scrape(max_pages=max_pages)
+                    if stock_from_details and run.status not in ("failed", "cancelled"):
+                        detail_task = progress.add_task(
+                            "Reading stock from product pages...", total=len(run.products)
+                        )
+                        collect_detail_stock(
+                            run,
+                            adapter,
+                            delay=delay,
+                            timeout=scraper.timeout,
+                            max_attempts=scraper.max_attempts,
+                            deadline=scraper_deadline,
+                            on_detail=lambda d, r: progress.update(detail_task, advance=1),
+                        )
+                        run.finished_at = utc_now()
             except KeyboardInterrupt:
                 run = (scraper.last_run if scraper else None) or run
                 run.errors.append("Collection cancelled by user")
@@ -579,7 +612,9 @@ def reparse(
             f"  +{pd['images_recovered']} real images recovered · "
             f"+{pd['categories_recovered']} genres recovered · "
             f"+{pd['prices_recovered']} prices recovered · "
-            f"{pd['prices_changed']} price diffs"
+            f"{pd['prices_changed']} price diffs · "
+            f"{pd['availability_changed']} stock diffs · "
+            f"{pd['categories_changed']} category diffs"
         )
         if result["applied"]:
             typer.echo(f"Committed reparsed run: {result['new_run_id']}")

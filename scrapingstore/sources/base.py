@@ -108,14 +108,24 @@ def parse_price(raw: Optional[str], *, allow_currencies: Tuple[str, ...] = ("EUR
     )
 
 
+PURCHASE_BUTTON_TEXT = re.compile(
+    r"^(?:\s*(?:add to (?:basket|cart|bag)|buy(?: it)? now|order now|purchase)\s*)+$",
+    re.IGNORECASE,
+)
+
+
 def availability_signal(text: str) -> Tuple[str, Optional[str]]:
-    """Classify availability text while flagging contradictions explicitly."""
+    """Classify explicit availability text while flagging contradictions explicitly.
+
+    Purchase buttons ("Add to Basket") are not evidence of stock: stores show them on
+    every card, in stock or not, so they never count as a positive signal.
+    """
     lower = text.casefold()
     negative = bool(
         re.search(r"\b(not in stock|out of stock|unavailable|sold out|outofstock)\b", lower)
     )
     remaining = re.sub(r"not in stock|out of stock|outofstock", "", lower)
-    positive = bool(re.search(r"\bin stock\b|\binstock\b|\badd to (basket|cart)\b", remaining))
+    positive = bool(re.search(r"\bin stock\b|\binstock\b", remaining))
     if positive and negative:
         return "Unknown", "conflicting availability signals"
     if negative:

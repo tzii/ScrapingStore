@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
+from scrapingstore import PARSER_VERSION
 from scrapingstore.cli.app import _persist_collection, app
 from scrapingstore.ledger.models import Product
 from scrapingstore.report.columnar import decode_columnar
@@ -107,7 +108,7 @@ def test_report_selected_run_uses_archived_data_and_metadata(
     assert [row["name"] for row in timeline["rows"]] == ([] if empty else ["Original"])
     if products:
         assert products[0]["scraped_at"].startswith("2026-09-01")
-        assert products[0]["parser_version"] == "3.0"
+        assert products[0]["parser_version"] == PARSER_VERSION
 
 
 def test_legacy_manifest_remains_inspectable_but_cannot_fake_empty_history(

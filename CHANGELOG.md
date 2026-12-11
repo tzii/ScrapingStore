@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Stock is no longer guessed from "Add to Basket".** The sandbox shows that button on every card, so 3.0 saved every listed product as In Stock: 32 of 64 were wrong on pages 1-2 (16 of 32 on page 1). Listing cards without a stock field now save `Unknown` with the reason, and button text is never read as stock.
+- **Categories are kept as a list.** 3.0 joined a card's tags into one string (`Action Platformer 3D`), matching 0 of 64 products. Products and observations now store every tag in `categories` (a JSON column, added to existing databases automatically); `category` is the first tag.
+
+### Added
+- `scrape --stock-from-details` reads stock from each product's detail page (`og:availability`, checked against the visible text), one request per product spaced by `--delay`. The pages are archived, so `reparse` reads stock from them again; failed pages leave stock `Unknown` and mark the run partial.
+- `smells` warns when most stock values came from purchase-button text (`stock_from_button_text`), which flags runs saved by 3.0.
+- `reparse` reports stock and category differences.
+- Ground-truth fixtures for sandbox listing pages 1-2 and all 64 detail pages, with a test that compares every parsed field (`tests/test_sandbox_ground_truth.py`).
+
+### Changed
+- Parser version 3.1. Quality-gate baselines only use earlier runs from the same parser version, so the stock change above is not reported as selector drift.
+
 ## [3.0.0] - 2026-11-25
 
 ### Major Upgrades

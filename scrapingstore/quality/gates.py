@@ -43,14 +43,22 @@ def evaluate_quality_gate(
     min_price_rate_drop: float = 0.25,
     min_identity_rate_drop: float = 0.25,
     absolute_price_collapse: float = 0.20,
+    parser_version: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Compare a run's field coverage against rolling baselines to detect silent drift."""
+    """Compare a run's field coverage against rolling baselines to detect silent drift.
+
+    With parser_version, only prior runs parsed by that version count as the baseline: a
+    parser upgrade that deliberately changes coverage (3.1 stops guessing stock from
+    buttons) is not drift in the source.
+    """
     metrics = field_coverage(products)
     reasons: List[str] = []
 
     baselines: List[Dict[str, float]] = []
     for run in prior_runs or ():
         if run.get("status") != "complete":
+            continue
+        if parser_version is not None and run.get("parser_version") != parser_version:
             continue
         qg = run.get("quality_gate")
         if isinstance(qg, dict) and isinstance(qg.get("metrics"), dict):

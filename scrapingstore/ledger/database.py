@@ -57,6 +57,7 @@ _EXPORT_COLUMNS = (
     "last_run_id",
     "scraped_at",
     "category",
+    "categories",
     "rating",
 )
 
@@ -114,7 +115,7 @@ class DatabaseManager:
         if self.engine.dialect.name != "sqlite":
             return
         additions: Dict[str, List[Tuple[str, str]]] = {
-            "product": [("price_minor", "INTEGER")],
+            "product": [("price_minor", "INTEGER"), ("categories", "JSON")],
             "collectionrun": [
                 ("short_id", "VARCHAR DEFAULT ''"),
                 ("finished_at", "DATETIME"),
@@ -136,6 +137,7 @@ class DatabaseManager:
                 ("price_status", "VARCHAR DEFAULT 'missing'"),
                 ("availability", "VARCHAR DEFAULT 'Unknown'"),
                 ("category", "VARCHAR"),
+                ("categories", "JSON"),
                 ("rating", "FLOAT"),
                 ("image_url", "VARCHAR"),
                 ("product_url", "VARCHAR"),
@@ -282,8 +284,13 @@ class DatabaseManager:
         manifest: Dict[str, Any],
         *,
         raw_pages: Optional[Dict[int, bytes]] = None,
+        extra_blobs: Optional[Sequence[bytes]] = None,
     ) -> None:
-        """Atomically archive a run, its observations, typed pages, and raw HTML blobs."""
+        """Atomically archive a run, its observations, typed pages, and raw HTML blobs.
+
+        extra_blobs holds other raw HTML the run read (product detail pages); the manifest
+        refers to them by SHA-256.
+        """
         version = manifest.get("history_version", HISTORY_VERSION)
         if type(version) is not int or version != HISTORY_VERSION:
             raise ValueError(f"Unsupported observation history version: {version!r}")
@@ -303,6 +310,7 @@ class DatabaseManager:
                     "price_status": product.price_status,
                     "availability": product.availability,
                     "category": product.category,
+                    "categories": product.categories,
                     "rating": product.rating,
                     "image_url": product.image_url,
                     "product_url": product.product_url,
@@ -327,6 +335,10 @@ class DatabaseManager:
                 page_sha_map[page_num] = sha
                 if sha not in blobs_to_store:
                     blobs_to_store[sha] = (gzip.compress(raw_html, compresslevel=6), len(raw_html))
+        for raw_html in extra_blobs or ():
+            sha = hashlib.sha256(raw_html).hexdigest()
+            if sha not in blobs_to_store:
+                blobs_to_store[sha] = (gzip.compress(raw_html, compresslevel=6), len(raw_html))
 
         page_rows = []
         for page_dict in archived_manifest.get("pages", []) or []:
@@ -668,6 +680,8 @@ class DatabaseManager:
                     row.append("")
                 elif col_name in ("id", "price", "price_minor", "rating"):
                     row.append(str(val))
+                elif col_name == "categories":
+                    row.append(escape_csv_cell("; ".join(val)))
                 else:
                     row.append(escape_csv_cell(val))
             writer.writerow(row)

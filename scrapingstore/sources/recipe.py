@@ -109,7 +109,9 @@ class JsonLdAdapter:
                         rating = float(rating_obj["ratingValue"])
                     except (TypeError, ValueError):
                         rating = None
-                category = item.get("category")
+                raw_category = item.get("category")
+                category_list = raw_category if isinstance(raw_category, list) else [raw_category]
+                categories = [str(c).strip() for c in category_list if c and str(c).strip()]
                 result.products.append(
                     Product(
                         name=name,
@@ -124,7 +126,8 @@ class JsonLdAdapter:
                         source_id=str(sku) if sku else None,
                         product_url=str(prod_url) if prod_url else None,
                         image_url=urljoin(url, str(img)) if img else None,
-                        category=str(category) if category else None,
+                        category=categories[0] if categories else None,
+                        categories=categories or None,
                         rating=rating,
                         parser_version=PARSER_VERSION,
                     )
@@ -241,11 +244,16 @@ class RecipeAdapter:
                 source_id = (
                     str(card.get(self.id_attr)) if self.id_attr and card.get(self.id_attr) else None
                 )
-                category = None
-                if self.category_selector:
-                    cat_el = card.select_one(self.category_selector)
-                    if cat_el:
-                        category = cat_el.get_text(" ", strip=True) or None
+                categories = [
+                    text
+                    for text in (
+                        el.get_text(" ", strip=True)
+                        for el in (
+                            card.select(self.category_selector) if self.category_selector else []
+                        )
+                    )
+                    if text
+                ]
                 result.products.append(
                     Product(
                         name=title_el.get_text(" ", strip=True),
@@ -260,7 +268,8 @@ class RecipeAdapter:
                         source_id=source_id,
                         product_url=prod_url,
                         image_url=extract_image_url(card, url),
-                        category=category,
+                        category=categories[0] if categories else None,
+                        categories=categories or None,
                         parser_version=PARSER_VERSION,
                     )
                 )
