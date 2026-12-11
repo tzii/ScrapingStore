@@ -180,8 +180,8 @@ def _apply(product: Product, detail: DetailPageResult, adapter: Any) -> None:
 class HttpDetailFetcher:
     """Fetch detail pages one at a time, politely, within the run's deadline.
 
-    Requests start at least `delay` seconds apart (counted from the previous request's
-    start, including the last listing page). Redirects are not followed: a page that moved
+    Each request starts at least `delay` seconds after the previous one started and after its
+    response arrived (including the last listing page). Redirects are not followed: a page that moved
     is recorded as a failure, so no request leaves the host or skips the spacing. A 429/5xx
     cooldown (Retry-After, or exponential backoff) also delays the next product's request.
     """
@@ -236,7 +236,10 @@ class HttpDetailFetcher:
             request_timeout = self.timeout if left is None else max(0.001, min(self.timeout, left))
             retry_after: Optional[str] = None
             try:
-                response = self.session.get(url, timeout=request_timeout, allow_redirects=False)
+                try:
+                    response = self.session.get(url, timeout=request_timeout, allow_redirects=False)
+                finally:  # the next request also waits `delay` after this response
+                    self.next_start = max(self.next_start, time.monotonic() + self.delay)
             except _TRANSIENT_ERRORS as exc:
                 outcome.elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
                 outcome.errors = [f"{type(exc).__name__}: {exc}"]

@@ -1,54 +1,50 @@
-"""Real Chromium collection against intercepted fixture pages."""
+"""Real Chromium collection against a local HTTP server (tests/loopback.py)."""
 
 import asyncio
-from urllib.parse import parse_qs, urlsplit
+import json
+import time
+from typing import Iterator, List
 
 import pytest
-from playwright.async_api import Browser
 
 from scraper.product_scraper_browser import BrowserScraper
+from scrapingstore.config import get_settings
+from scrapingstore.transport.rate_limit import RequestPacer, RobotsPolicy
+from tests.loopback import LoopbackSite, Reply, html, page_number, redirect, serve
 from tests.test_collection_integrity import card_html
+
+UA = "ScrapingStore/3.1 (+https://github.com/tzii/ScrapingStore)"
+JITTER = 0.03  # server-side arrival times; see tests/test_transport_politeness.py
 
 
 @pytest.fixture
-def browser_site(request, monkeypatch):
+def site(request) -> Iterator[LoopbackSite]:
     if not request.config.getoption("--run-browser"):
         pytest.skip("Use --run-browser")
-    original = Browser.new_context
-    calls = {}
-    contexts = []
-
-    async def respond(route):
-        number = int(parse_qs(urlsplit(route.request.url).query).get("page", ["1"])[0])
-        calls[number] = calls.get(number, 0) + 1
-        if number == 2 and calls[number] == 1:
-            await route.fulfill(status=503, body="Temporary error", headers={"Retry-After": "0"})
-        elif number == 3:
-            await route.fulfill(status=403, body="Access denied")
-        elif number == 5:
-            await route.fulfill(
-                body='<p data-empty="true">Empty catalog</p>', content_type="text/html"
-            )
-        else:
-            import json
-
-            content = card_html(identity=str(number), price=None if number == 1 else "19,99 €")
-            html = f"<body><script>setTimeout(() => document.body.innerHTML = {json.dumps(content)}, 100)</script></body>"
-            await route.fulfill(body=html, content_type="text/html")
-
-    async def new_context(browser, **kwargs):
-        context = await original(browser, **kwargs)
-        contexts.append(context)
-        await context.route("**/*", respond)
-        return context
-
-    monkeypatch.setattr(Browser, "new_context", new_context)
-    return calls, contexts
+    yield from serve(LoopbackSite())
 
 
-def test_browser_collects_javascript_and_retains_http_failures(browser_site):
-    calls, contexts = browser_site
-    scraper = BrowserScraper("https://fixture.test/products", delay=0, max_attempts=2, timeout=5)
+def rendered_later(content: str) -> str:
+    return (
+        f"<body><script>setTimeout(() => document.body.innerHTML = {json.dumps(content)}, 100)"
+        "</script></body>"
+    )
+
+
+def test_browser_collects_javascript_and_retains_http_failures(site):
+    def respond(path: str, count: int) -> Reply:
+        number = page_number(path)
+        if number == 2 and count == 1:
+            return 503, {"Retry-After": "0"}, b"Temporary error"
+        if number == 3:
+            return html("Access denied", status=403)
+        if number == 5:
+            return html('<p data-empty="true">Empty catalog</p>')
+        price = None if number == 1 else "19,99 €"
+        return html(rendered_later(card_html(identity=str(number), price=price)))
+
+    site.routes["/products"] = respond
+    scraper = BrowserScraper(site.url("/products"), delay=0, max_attempts=2, timeout=5)
     run = scraper.scrape(max_pages=5)
     assert run.status == "partial"
     assert run.stop_reason == "source_end"
@@ -57,8 +53,80 @@ def test_browser_collects_javascript_and_retains_http_failures(browser_site):
     assert run.manifest()["pages_succeeded"] == 4
     assert len(run.products) == 3
     assert run.products[0].price is None
-    assert calls[2] == 2 and calls[3] == 1
-    assert contexts[0].pages == []
+    assert site.paths().count("/products?page=2") == 2
+    assert site.paths().count("/products?page=3") == 1
+    assert {a.user_agent for a in site.arrivals} == {get_settings().user_agent}
+
+
+def test_browser_changed_layout_is_failure(site):
+    site.routes["/"] = lambda path, count: html("<body>Unexpected layout</body>")
+    run = BrowserScraper(site.url("/"), delay=0, timeout=0.3).scrape(1)
+    assert run.status == "failed"
+    assert "render_timeout" in run.pages[0].errors[0]
+
+
+def test_browser_does_not_follow_a_redirect(site):
+    site.routes["/products"] = lambda path, count: redirect("/elsewhere")
+    site.routes["/elsewhere"] = lambda path, count: html(f"<body>{card_html()}</body>")
+    run = BrowserScraper(site.url("/products"), delay=0, timeout=5).scrape(1)
+    assert site.paths() == ["/products"]
+    assert run.pages[0].errors == [f"HTTP 302 redirect to {site.url('/elsewhere')} not followed"]
+    assert run.status == "failed"
+
+
+def test_browser_checks_every_request_against_robots_txt(site):
+    page = (
+        "<body><script src='/private.js'></script><script src='/moved.js'></script>"
+        f"{card_html()}</body>"
+    )
+    site.routes["/catalog"] = lambda path, count: html(page)
+    site.routes["/moved.js"] = lambda path, count: redirect("/private/target.js")
+    site.routes["/private.js"] = lambda path, count: (200, {}, b"")
+    site.routes["/private/target.js"] = lambda path, count: (200, {}, b"")
+    robots = RobotsPolicy(
+        UA, fetch=lambda url, ua, timeout: (200, "User-agent: *\nDisallow: /private")
+    )
+    run = BrowserScraper(site.url("/catalog"), delay=0, timeout=5, robots=robots).scrape(1)
+    assert run.status == "complete" and len(run.products) == 1
+    # The forbidden script is never requested; the redirect to a forbidden path is not
+    # followed (Chromium would follow it without asking the route handler again).
+    assert sorted(site.paths()) == ["/catalog", "/moved.js"]
+    assert run.configuration["robots_refused_requests"] == [
+        f"robots_disallowed: {site.base}/robots.txt forbids {site.url('/private.js')} "
+        "(robots.txt parsed)"
+    ]
+
+
+def test_browser_navigations_start_a_full_delay_apart(site):
+    def respond(path: str, count: int) -> Reply:
+        if page_number(path) == 2 and count == 1:
+            return 503, {"Retry-After": "0"}, b"busy"
+        return html(f"<body>{card_html(identity=str(page_number(path)))}</body>")
+
+    class RecordingPacer(RequestPacer):
+        def __init__(self, delay: float) -> None:
+            super().__init__(delay)
+            self.claims: List[float] = []
+
+        def _started(self) -> None:
+            self.claims.append(time.monotonic())
+            super()._started()
+
+    site.routes["/products"] = respond
+    pacer = RecordingPacer(0.3)
+    scraper = BrowserScraper(
+        site.url("/products"), delay=0.3, concurrency=3, timeout=5, pacer=pacer
+    )
+    run = scraper.scrape(max_pages=3)
+    assert len(run.products) == 3
+    assert sorted(site.paths()) == sorted(
+        ["/products", "/products?page=2", "/products?page=2", "/products?page=3"]
+    )
+    # Exactly a delay apart where the client starts each page request, and within network
+    # jitter of that where the server receives them.
+    claim_gaps = [b - a for a, b in zip(pacer.claims, pacer.claims[1:], strict=False)]
+    assert len(pacer.claims) == 4 and min(claim_gaps) >= 0.3
+    assert min(site.gaps()) >= 0.3 - JITTER
 
 
 def test_sync_wrapper_directs_async_callers_to_public_async_method():
@@ -67,27 +135,6 @@ def test_sync_wrapper_directs_async_callers_to_public_async_method():
             BrowserScraper("https://fixture.test").scrape(1)
 
     asyncio.run(active_loop())
-
-
-def test_browser_changed_layout_is_failure(request, monkeypatch):
-    if not request.config.getoption("--run-browser"):
-        pytest.skip("Use --run-browser")
-    original = Browser.new_context
-
-    async def new_context(browser, **kwargs):
-        context = await original(browser, **kwargs)
-        await context.route(
-            "**/*",
-            lambda route: route.fulfill(
-                body="<body>Unexpected layout</body>", content_type="text/html"
-            ),
-        )
-        return context
-
-    monkeypatch.setattr(Browser, "new_context", new_context)
-    run = BrowserScraper("https://fixture.test", delay=0, timeout=0.3).scrape(1)
-    assert run.status == "failed"
-    assert "render_timeout" in run.pages[0].errors[0]
 
 
 def test_deadline_retains_completed_pages_and_cancels_pending_work():

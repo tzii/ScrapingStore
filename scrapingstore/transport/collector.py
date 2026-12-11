@@ -10,7 +10,7 @@ from scrapingstore.config import get_settings
 from scrapingstore.sources.base import SourceAdapter, default_page_url
 from scrapingstore.sources.oxylabs import OxylabsAdapter
 from scrapingstore.sources.results import PageResult, ScrapeRunResult
-from scrapingstore.transport.rate_limit import RobotsPolicy
+from scrapingstore.transport.rate_limit import RequestPacer, RobotsPolicy
 
 ProgressCallback = Callable[[PageResult, ScrapeRunResult], None]
 
@@ -30,6 +30,7 @@ class BaseScraper(ABC):
         timeout: Optional[float] = None,
         on_page: Optional[ProgressCallback] = None,
         robots: Optional[RobotsPolicy] = None,
+        pacer: Optional[RequestPacer] = None,
     ):
         settings = get_settings()
         max_att = settings.max_retries + 1 if max_attempts is None else max_attempts
@@ -46,6 +47,8 @@ class BaseScraper(ABC):
         self.timeout = req_timeout
         self.on_page = on_page
         self.robots = robots
+        # Spacing for every listing request; auto mode shares one across both transports.
+        self.pacer = pacer or RequestPacer(delay)
 
     def robots_block(self, url: str) -> Optional[str]:
         """The reason robots.txt forbids fetching url, or None when it may be fetched."""
@@ -128,6 +131,7 @@ class AutoScraper(BaseScraper):
             timeout=self.timeout,
             on_page=self.on_page,
             robots=self.robots,
+            pacer=self.pacer,
         )
         self._active = static
         try:
@@ -156,6 +160,7 @@ class AutoScraper(BaseScraper):
             timeout=self.timeout,
             on_page=self.on_page,
             robots=self.robots,
+            pacer=self.pacer,
         )
         self._active = browser
         try:

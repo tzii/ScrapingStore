@@ -21,6 +21,7 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
 from typing import List, Optional, Union
 from urllib.parse import urlsplit
 
@@ -80,22 +81,30 @@ def feed_categories(item: ET.Element, plain_title: str, price_raw: Optional[str]
 
 
 _SYMBOLS = {"$": "USD", "€": "EUR", "£": "GBP"}
+_CURRENCIES = ("EUR", "USD", "GBP")
 
 
 def feed_price(price_raw: Optional[str], currency: str) -> ParsedPrice:
-    """Parse <price> ("$2.99", "15.00€", "£17.50") and check it against <currency>.
+    """Parse <price> ("$2.99", "15.00€", "£17.50") in the currency <currency> states.
 
-    A symbol that names another currency than <currency> is a contradiction, so the price
-    is not used; "CA$5.00" with CAD, for instance, is reported, never read as dollars.
+    The <currency> element is required: an amount without it has no unit, so its price is
+    not used (and no currency is assumed). A currency outside EUR/USD/GBP is kept as stated
+    and reported as unsupported. A symbol that names another currency than <currency> is a
+    contradiction, so that price is not used either.
     """
-    allowed = ("EUR", "USD", "GBP")
-    if not price_raw:
-        return parse_price(None)
-    if not any(sym in price_raw for sym in _SYMBOLS):
-        return parse_price(f"{price_raw} {currency}".strip(), allow_currencies=allowed)
-    parsed = parse_price(price_raw, allow_currencies=allowed)
-    if currency and parsed.currency != currency:
-        return ParsedPrice(None, price_raw, "ambiguous", currency=currency)
+    stated = (currency or "").strip().upper()
+    if not price_raw or not price_raw.strip():
+        return ParsedPrice(None, price_raw, "missing", currency=stated)
+    if not stated:
+        return ParsedPrice(None, price_raw, "ambiguous", currency="")
+    if stated not in _CURRENCIES:
+        return ParsedPrice(None, price_raw, "unsupported", currency=stated)
+    has_symbol = any(sym in price_raw for sym in _SYMBOLS)
+    parsed = parse_price(
+        price_raw if has_symbol else f"{price_raw} {stated}", allow_currencies=_CURRENCIES
+    )
+    if parsed.currency != stated:
+        return ParsedPrice(None, price_raw, "ambiguous", currency=stated)
     return parsed
 
 
@@ -107,8 +116,7 @@ def parse_feed_item(item: ET.Element, feed_url: str) -> Product:
     if not guid:
         raise ValueError("missing guid and link")
     price_raw = _text(item, "price")
-    currency = (_text(item, "currency") or "").upper()
-    parsed = feed_price(price_raw, currency)
+    parsed = feed_price(price_raw, _text(item, "currency") or "")
     categories = feed_categories(item, name, price_raw)
     return Product(
         name=name,
@@ -129,13 +137,37 @@ def parse_feed_item(item: ET.Element, feed_url: str) -> Product:
     )
 
 
+class _DeclaresDTD(Exception):
+    pass
+
+
+def _refuse_dtd(*_args: object) -> None:
+    raise _DeclaresDTD()
+
+
+def _declares_dtd(raw: bytes) -> bool:
+    """True if the document has a DOCTYPE (where entities are declared), in any encoding.
+
+    The XML parser reads the document as itself, so the check holds for UTF-16 or any other
+    encoding it accepts, unlike a search of the raw bytes. Not-XML is left to the real parse.
+    """
+    scanner = expat.ParserCreate()
+    scanner.StartDoctypeDeclHandler = _refuse_dtd
+    scanner.EntityDeclHandler = _refuse_dtd
+    try:
+        scanner.Parse(raw, True)
+    except _DeclaresDTD:
+        return True
+    except expat.ExpatError:
+        return False
+    return False
+
+
 def parse_feed(content: Union[str, bytes], url: str, number: int) -> PageResult:
     raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
     result = PageResult(number, url)
     result.set_raw_html(raw_bytes)
-    root_at = raw_bytes.find(b"<rss")
-    prolog = raw_bytes[: root_at if root_at >= 0 else len(raw_bytes)]
-    if b"<!DOCTYPE" in prolog.upper():
+    if _declares_dtd(raw_bytes):
         # A DTD is the only place entities can be declared; RSS from itch.io has none.
         result.errors.append("layout_unrecognized: feed declares a DTD; refused")
         return result

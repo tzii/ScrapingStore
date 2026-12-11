@@ -4,19 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import re
+import string
 import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
 from typing import Callable, Dict, List, Optional, Tuple
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import urlsplit
 
 import requests
 
 from scrapingstore.config import get_settings
 
 TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
+# Redirects are never followed: the target would be fetched without its own robots.txt check
+# and outside the spacing. (304 Not Modified is not a redirect.)
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
 
 def retry_delay(attempt: int, header: Optional[str], *, backoff: Optional[float] = None) -> float:
@@ -49,16 +54,49 @@ def _fetch_robots_txt(url: str, user_agent: str, timeout: float) -> Tuple[Option
     return response.status_code, body
 
 
-def _normalize(path: str) -> str:
-    """Percent-encoding normalization so /a%7Eb and /a~b compare equal (RFC 9309 2.2.2)."""
-    return quote(unquote(path), safe="/?&=:@!$'()*+,;~%-._")
+_UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
+_RESERVED = frozenset(":/?#[]@!&'()+,;=")  # RFC 3986 reserved, less the robots specials * $
+_PERCENT = re.compile(r"%([0-9A-Fa-f]{2})")
 
 
-def _pattern_regex(pattern: str) -> "re.Pattern[str]":
+def _canonical(text: str) -> str:
+    """The comparison form of a URL path or a pattern's literal text (RFC 9309 2.2.2).
+
+    A percent-encoded unreserved character is decoded (%70 and p are the same); any other
+    percent-encoding is kept, in upper case. Reserved characters stay as written, and
+    everything else (non-ASCII, spaces) is percent-encoded as UTF-8. A "*" or "$" here is a
+    literal, so it is encoded: a pattern says %2A or %24 to match one (RFC 9309 2.2.3).
+    """
+    out: List[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        found = _PERCENT.match(text, index) if char == "%" else None
+        if found:
+            byte = int(found.group(1), 16)
+            out.append(chr(byte) if chr(byte) in _UNRESERVED else f"%{byte:02X}")
+            index += 3
+            continue
+        if char in _UNRESERVED or char in _RESERVED:
+            out.append(char)
+        else:
+            out.extend(f"%{b:02X}" for b in char.encode("utf-8"))
+        index += 1
+    return "".join(out)
+
+
+@lru_cache(maxsize=1024)
+def _compile_pattern(pattern: str) -> Tuple["re.Pattern[str]", int]:
+    """A pattern's regex and its specificity (octets of its canonical form).
+
+    Only an unencoded "*" is a wildcard and only a trailing unencoded "$" anchors; the
+    literal text in between is canonicalized like the URL it is matched against.
+    """
     anchored = pattern.endswith("$")
     body = pattern[:-1] if anchored else pattern
-    regex = ".*".join(re.escape(part) for part in _normalize(body).split("*"))
-    return re.compile(regex + ("$" if anchored else ""))
+    parts = [_canonical(part) for part in body.split("*")]
+    regex = ".*".join(re.escape(part) for part in parts) + ("$" if anchored else "")
+    return re.compile(regex), len("*".join(parts)) + (1 if anchored else 0)
 
 
 @dataclass(frozen=True)
@@ -66,8 +104,11 @@ class RobotsRules:
     """The rules of one robots.txt that apply to one user agent, per RFC 9309.
 
     Groups naming this crawler's product token (case-insensitive) are merged; failing that,
-    the "*" groups apply. The longest matching pattern decides, and Allow wins a tie.
-    Patterns support "*" and a trailing "$". Crawl-delay is not in the RFC but is honoured.
+    the "*" groups apply. A group is its consecutive user-agent lines and the rules after
+    them; only an Allow or Disallow ends the list of user agents (other records, such as
+    Crawl-delay, do not). The most specific matching pattern decides (most octets in its
+    canonical form), and Allow wins a tie. Patterns support "*" and a trailing "$".
+    Crawl-delay is not in the RFC but is honoured.
     """
 
     rules: Tuple[Tuple[bool, str], ...] = ()
@@ -79,6 +120,7 @@ class RobotsRules:
         groups: List[Tuple[List[str], List[Tuple[str, str]]]] = []
         agents: List[str] = []
         lines: List[Tuple[str, str]] = []
+        has_rules = False
         for raw in text.splitlines():
             line = raw.split("#", 1)[0].strip()
             if ":" not in line:
@@ -86,11 +128,14 @@ class RobotsRules:
             key, value = (part.strip() for part in line.split(":", 1))
             key = key.casefold()
             if key == "user-agent":
-                if lines:  # a user-agent line after rules starts a new group
+                if has_rules:  # a user-agent line after rules starts a new group
                     groups.append((agents, lines))
-                    agents, lines = [], []
+                    agents, lines, has_rules = [], [], False
                 agents.append(value.split("/", 1)[0].strip().casefold())
-            elif key in ("allow", "disallow", "crawl-delay") and agents:
+            elif key in ("allow", "disallow") and agents:
+                lines.append((key, value))
+                has_rules = True
+            elif key == "crawl-delay" and agents:
                 lines.append((key, value))
         if agents:
             groups.append((agents, lines))
@@ -101,9 +146,11 @@ class RobotsRules:
             for key, value in group_lines:
                 if key == "crawl-delay":
                     try:
-                        delays.append(float(value))
+                        delay = float(value)
                     except ValueError:
-                        pass
+                        continue
+                    if delay >= 0 and delay == delay:  # not negative, not NaN
+                        delays.append(delay)
                 elif value:  # an empty Disallow disallows nothing
                     rules.append((key == "allow", value))
         return cls(tuple(rules), max(delays) if delays else None)
@@ -113,11 +160,12 @@ class RobotsRules:
         path = parts.path or "/"
         if path == "/robots.txt":
             return True
-        target = _normalize(path + (f"?{parts.query}" if parts.query else ""))
+        target = _canonical(path + (f"?{parts.query}" if parts.query else ""))
         best: Optional[Tuple[int, bool]] = None
         for allow, pattern in self.rules:
-            if _pattern_regex(pattern).match(target):
-                rank = (len(pattern), allow)
+            regex, specificity = _compile_pattern(pattern)
+            if regex.match(target):
+                rank = (specificity, allow)
                 if best is None or rank > best:
                     best = rank
         return True if best is None else best[1]
@@ -149,6 +197,8 @@ class RobotsPolicy:
         self.timeout = timeout
         self._fetch = fetch
         self._origins: Dict[str, Tuple[Optional[RobotsRules], str, str]] = {}
+        # The browser checks subresources from worker threads; one fetch per origin.
+        self._lock = threading.Lock()
         # time.monotonic() when the last robots.txt request started, so the next request to
         # the site can keep the same spacing as every other request.
         self.last_request_at: Optional[float] = None
@@ -156,6 +206,10 @@ class RobotsPolicy:
     def _rules_for(self, url: str) -> Tuple[Optional[RobotsRules], str, str]:
         parts = urlsplit(url)
         origin = f"{parts.scheme}://{parts.netloc.lower()}"
+        with self._lock:
+            return self._origins.get(origin) or self._fetch_rules(origin)
+
+    def _fetch_rules(self, origin: str) -> Tuple[Optional[RobotsRules], str, str]:
         if origin not in self._origins:
             robots_url = f"{origin}/robots.txt"
             fetch = self._fetch or _fetch_robots_txt
@@ -189,6 +243,89 @@ def check_robots_txt(
     """Fetch robots.txt for url's host; returns (allowed, crawl_delay, note)."""
     decision = RobotsPolicy(user_agent, timeout=timeout).check(url)
     return decision.allowed, decision.crawl_delay, decision.note
+
+
+class RequestPacer:
+    """Starts a collection's requests to its site at least `delay` seconds apart.
+
+    One pacer serves every listing request of a run: each page, each retry (a 429/5xx
+    cooldown pushes the next start further out), and in auto mode both transports. A request
+    starts at least `delay` after the previous one actually started and after its response
+    finished arriving (`finished`), so neither a late wake-up nor a slow connection setup
+    shortens the gap the site sees. No request starts at or after the deadline.
+    """
+
+    def __init__(self, delay: float, *, last_start: Optional[float] = None) -> None:
+        self.delay = max(0.0, delay)
+        self.next_start = 0.0 if last_start is None else last_start + self.delay
+        self._lock = threading.Lock()
+        self._sync_lock = threading.Lock()
+        self._async_lock: Optional[asyncio.Lock] = None
+        self._async_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def cool_down(self, seconds: float) -> None:
+        """Hold every later request back for at least `seconds` from now."""
+        with self._lock:
+            self.next_start = max(self.next_start, time.monotonic() + max(0.0, seconds))
+
+    def finished(self) -> None:
+        """Record that a request's response is complete: the next one waits `delay` from now."""
+        with self._lock:
+            self.next_start = max(self.next_start, time.monotonic() + self.delay)
+
+    def _wait_needed(self, deadline: Optional[float], margin: float = 0.0) -> Optional[float]:
+        """Seconds still to wait (0 = go now), or None when the start would pass the deadline."""
+        with self._lock:
+            now = time.monotonic()
+            start = self.next_start + margin
+            if deadline is not None and max(now, start) >= deadline:
+                return None
+            return max(0.0, start - now)
+
+    def _started(self) -> None:
+        with self._lock:
+            self.next_start = max(self.next_start, time.monotonic() + self.delay)
+
+    def wait_sync(self, deadline: Optional[float] = None) -> bool:
+        """Block until a request may start, and claim the slot; False if the deadline wins."""
+        with self._sync_lock:
+            while True:
+                wait = self._wait_needed(deadline)
+                if wait is None:
+                    return False
+                if wait <= 0:
+                    self._started()
+                    return True
+                time.sleep(wait)
+
+    async def ready_async(self, deadline: Optional[float] = None, margin: float = 0.0) -> bool:
+        """Wait until a request could start, without claiming the slot."""
+        while True:
+            wait = self._wait_needed(deadline, margin)
+            if wait is None:
+                return False
+            if wait <= 0:
+                return True
+            await asyncio.sleep(wait)
+
+    async def wait_async(self, deadline: Optional[float] = None, margin: float = 0.0) -> bool:
+        """The asyncio form of wait_sync; concurrent waiters start one at a time.
+
+        `margin` adds to the spacing for a caller whose request leaves a little after the
+        claim (Playwright dispatches a routed request after the handler returns).
+        """
+        loop = asyncio.get_running_loop()
+        if self._async_lock is None or self._async_loop is not loop:
+            self._async_lock, self._async_loop = asyncio.Lock(), loop
+        async with self._async_lock:
+            while True:
+                wait = self._wait_needed(deadline, margin)
+                if wait is None:
+                    return False
+                if wait <= 0:
+                    self._started()
+                    return True
+                await asyncio.sleep(wait)
 
 
 class HostRateLimiter:

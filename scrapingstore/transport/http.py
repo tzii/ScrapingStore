@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from typing import Dict, List, Optional
+from urllib.parse import urljoin
 
 import requests
 from bs4 import Tag
@@ -14,13 +15,19 @@ from scrapingstore.logger import get_logger
 from scrapingstore.sources.oxylabs import extract_price, parse_card
 from scrapingstore.sources.results import PageResult, ScrapeRunResult
 from scrapingstore.transport.collector import BaseScraper
-from scrapingstore.transport.rate_limit import TRANSIENT_STATUSES, retry_delay
+from scrapingstore.transport.rate_limit import REDIRECT_STATUSES, TRANSIENT_STATUSES, retry_delay
 
 logger = get_logger(__name__)
 
 
 class StaticScraper(BaseScraper):
-    """Requests-based static HTML collector."""
+    """Requests-based static HTML collector.
+
+    Every request (each page and each retry) waits on the run's pacer, so it starts at least
+    `delay` seconds after the previous request started and after its response arrived; a
+    429/5xx cooldown only ever adds to that. Redirects
+    are not followed: the page is recorded as failed with the target it pointed to.
+    """
 
     def __init__(self, base_url: Optional[str] = None, delay: float = 1.0, **kwargs):
         super().__init__(base_url, delay, **kwargs)
@@ -48,8 +55,12 @@ class StaticScraper(BaseScraper):
                 if blocked:
                     run.errors.append(blocked)
                     return run.finish("robots_disallowed")
+                # Claim the page's first slot here, so a cancellation during the wait is not
+                # recorded as a request.
+                if not self.pacer.wait_sync(deadline):
+                    return run.finish("deadline")
                 try:
-                    page = self._get_page(number, deadline)
+                    page = self._get_page(number, deadline, slot_claimed=True)
                 except KeyboardInterrupt:
                     run.pages.append(
                         PageResult(
@@ -67,8 +78,6 @@ class StaticScraper(BaseScraper):
                 reason = self.stopping_reason(run, seen, page)
                 if reason:
                     return run.finish(reason)
-                if number < limit and self.delay > 0:
-                    time.sleep(min(self.delay, self.remaining(deadline)))
         except KeyboardInterrupt:
             run.finish("cancelled")
             raise
@@ -76,26 +85,26 @@ class StaticScraper(BaseScraper):
             "page_limit" if max_pages and max_pages <= self.page_budget else "page_budget"
         )
 
-    def _get_page(self, number: int, deadline: float) -> PageResult:
+    def _get_page(self, number: int, deadline: float, *, slot_claimed: bool = False) -> PageResult:
         url = self.page_url(number)
         result = PageResult(number, url)
         for attempt in range(1, self.max_attempts + 1):
             result.attempts = attempt
-            if not self.remaining(deadline):
+            paced = slot_claimed and attempt == 1  # the caller already waited for this one
+            if not self.remaining(deadline) or not (paced or self.pacer.wait_sync(deadline)):
                 result.errors = ["run deadline exceeded"]
                 return result
             retry_after = None
             started = time.perf_counter()
             try:
                 timeout_val = min(self.timeout, self.remaining(deadline))
-                if url in self._etags:
+                headers = {"If-None-Match": self._etags[url]} if url in self._etags else None
+                try:
                     response = self.session.get(
-                        url,
-                        timeout=timeout_val,
-                        headers={"If-None-Match": self._etags[url]},
+                        url, timeout=timeout_val, headers=headers, allow_redirects=False
                     )
-                else:
-                    response = self.session.get(url, timeout=timeout_val)
+                finally:
+                    self.pacer.finished()
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
                 result.http_status = response.status_code
                 result.elapsed_ms = round(elapsed_ms, 2)
@@ -114,6 +123,15 @@ class StaticScraper(BaseScraper):
                     parsed.elapsed_ms = result.elapsed_ms
                     parsed.bytes_received = len(response.content)
                     return parsed
+                if response.status_code in REDIRECT_STATUSES:
+                    target = (
+                        response.headers.get("Location")
+                        if hasattr(getattr(response, "headers", None), "get")
+                        else None
+                    )
+                    where = f" to {urljoin(url, target)}" if target else ""
+                    result.errors = [f"HTTP {response.status_code} redirect{where} not followed"]
+                    return result
                 result.errors = [f"HTTP {response.status_code}"]
                 if response.status_code not in TRANSIENT_STATUSES:
                     return result
@@ -134,7 +152,7 @@ class StaticScraper(BaseScraper):
                 if pause >= self.remaining(deadline):
                     result.errors.append("retry exceeds remaining run deadline")
                     return result
-                time.sleep(pause)
+                self.pacer.cool_down(pause)  # the retry waits for this and for the spacing
         return result
 
     def _parse_page(self, content: bytes, url: str) -> List[Product]:

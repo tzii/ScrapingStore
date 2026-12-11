@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Optional
+from typing import Dict, List, Optional
+from urllib.parse import urljoin
 
 from playwright.async_api import (
     BrowserContext,
@@ -22,20 +23,41 @@ from playwright.async_api import (
 from scrapingstore.config import get_settings
 from scrapingstore.sources.results import PageResult, ScrapeRunResult
 from scrapingstore.transport.collector import BaseScraper
-from scrapingstore.transport.rate_limit import TRANSIENT_STATUSES, HostRateLimiter, retry_delay
+from scrapingstore.transport.rate_limit import REDIRECT_STATUSES, TRANSIENT_STATUSES, retry_delay
 
 _BLOCKED_RESOURCE_TYPES = {"image", "media", "font"}
+_MAX_REFUSALS_RECORDED = 50
+# Playwright sends a routed request a few milliseconds after the handler claims its slot,
+# and not always equally late; this margin keeps the gap at the server at least `delay`.
+_DISPATCH_MARGIN = 0.05
 
 
-async def _abort_heavy_assets(route: Route) -> None:
-    if route.request.resource_type in _BLOCKED_RESOURCE_TYPES:
-        await route.abort()
-    else:
-        await route.fallback()
+def _abort_code(message: str) -> str:
+    """The network error a failed fetch is reported to Chromium as, so retries still apply."""
+    text = message.casefold()
+    if "timeout" in text:
+        return "timedout"
+    if "econnreset" in text:
+        return "connectionreset"
+    if "econnrefused" in text:
+        return "connectionrefused"
+    if "enotfound" in text or "eai_again" in text:
+        return "namenotresolved"
+    return "failed"
 
 
 class BrowserScraper(BaseScraper):
-    """Headless Chromium collector with sliding-window concurrency and asset route blocking."""
+    """Headless Chromium collector with sliding-window concurrency and asset route blocking.
+
+    Every request the browser makes goes through one route handler: images, media and fonts
+    are dropped (unless block_assets is off), anything robots.txt forbids for its own origin
+    is refused, and the rest is fetched without following redirects. Chromium follows a
+    redirect without asking the route handler again, so a 3xx is handed back without its
+    Location: the page or resource is not loaded and a page records where it pointed.
+    Page requests (each attempt and retry) wait on the run's pacer as they leave, so each
+    starts at least `delay` seconds after the previous one started and finished, however many
+    pages render at once; the scripts and data a page loads while rendering are not spaced.
+    """
 
     def __init__(
         self,
@@ -49,6 +71,46 @@ class BrowserScraper(BaseScraper):
         super().__init__(base_url, delay, **kwargs)
         self.concurrency = max(1, concurrency)
         self.block_assets = block_assets
+        self.refused_requests: List[str] = []
+        self.refused_redirects: Dict[str, str] = {}
+        self._deadline: Optional[float] = None
+
+    async def _route(self, route: Route) -> None:
+        request = route.request
+        try:
+            if self.block_assets and request.resource_type in _BLOCKED_RESOURCE_TYPES:
+                await route.abort()
+                return
+            if self.robots is not None:
+                refusal = await asyncio.to_thread(self.robots_block, request.url)
+                if refusal:
+                    self.refused_requests.append(refusal)
+                    await route.abort("blockedbyclient")
+                    return
+            page_request = request.is_navigation_request() and request.frame.parent_frame is None
+            if page_request:
+                # Claim the spacing slot here, right before the page request goes out, so the
+                # gap holds on the wire and not only between goto() calls.
+                if not await self.pacer.wait_async(self._deadline, margin=_DISPATCH_MARGIN):
+                    await route.abort("timedout")
+                    return
+            try:
+                response = await route.fetch(max_redirects=0, timeout=self.timeout * 1000)
+            except PlaywrightError as exc:
+                await route.abort(_abort_code(str(exc)))
+                return
+            finally:
+                if page_request:
+                    self.pacer.finished()
+            if response.status in REDIRECT_STATUSES:
+                target = response.headers.get("location")
+                self.refused_redirects[request.url] = urljoin(request.url, target) if target else ""
+                headers = {k: v for k, v in response.headers.items() if k.casefold() != "location"}
+                await route.fulfill(response=response, headers=headers)
+                return
+            await route.fulfill(response=response)
+        except PlaywrightError:
+            pass  # the page closed while the request was in flight
 
     def scrape(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
         try:
@@ -60,6 +122,7 @@ class BrowserScraper(BaseScraper):
     async def scrape_async(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
         run = self.new_run(max_pages, "browser")
         deadline = time.monotonic() + self.run_timeout
+        self._deadline = deadline
         settings = get_settings()
         browser = None
         context = None
@@ -77,9 +140,13 @@ class BrowserScraper(BaseScraper):
                         browser.new_context(user_agent=settings.user_agent),
                         timeout=self.remaining(deadline),
                     )
-                    if self.block_assets:
-                        await context.route("**/*", _abort_heavy_assets)
+                    self.refused_requests, self.refused_redirects = [], {}
+                    await context.route("**/*", self._route)
                     reason = await self._collect_pages(context, run, deadline)
+                    if self.refused_requests:
+                        run.configuration["robots_refused_requests"] = sorted(
+                            set(self.refused_requests)
+                        )[:_MAX_REFUSALS_RECORDED]
                     run.finish(reason)
                 finally:
                     for resource in (context, browser):
@@ -101,7 +168,6 @@ class BrowserScraper(BaseScraper):
     ) -> str:
         limit = min(run.requested_pages or self.page_budget, self.page_budget)
         semaphore = asyncio.Semaphore(self.concurrency)
-        limiter = HostRateLimiter(self.delay / max(1, self.concurrency))
         seen: set[str] = set()
 
         for start in range(1, limit + 1, self.concurrency):
@@ -124,8 +190,6 @@ class BrowserScraper(BaseScraper):
             completed: list[PageResult] = []
 
             async def collect(number: int, batch: list[PageResult] = completed) -> None:
-                if number > 1 and self.delay > 0:
-                    await limiter.wait_async(self.page_url(number), self.remaining(deadline))
                 result = await self._scrape_single_page(context, number, semaphore, deadline)
                 batch.append(result)
                 run.pages.append(result)
@@ -168,8 +232,6 @@ class BrowserScraper(BaseScraper):
                 return reason
             if blocked is not None:
                 return "robots_disallowed"
-            if start + self.concurrency <= limit and self.delay > 0:
-                await asyncio.sleep(min(self.delay, self.remaining(deadline)))
 
         return (
             "page_limit"
@@ -204,7 +266,11 @@ class BrowserScraper(BaseScraper):
     async def _navigate(self, page: Page, result: PageResult, deadline: float) -> PageResult:
         for attempt in range(1, self.max_attempts + 1):
             result.attempts = attempt
-            if not self.remaining(deadline):
+            # Wait out the spacing before goto() so it is not counted in the navigation
+            # timeout; the route handler claims the slot when the request leaves.
+            if not self.remaining(deadline) or not await self.pacer.ready_async(
+                deadline, margin=_DISPATCH_MARGIN
+            ):
                 result.errors = ["run deadline exceeded"]
                 return result
             retry_after = None
@@ -222,6 +288,13 @@ class BrowserScraper(BaseScraper):
                 result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 if 200 <= response.status < 300:
                     return await self._read_rendered(page, result, deadline, started)
+                if response.status in REDIRECT_STATUSES:
+                    target = self.refused_redirects.get(response.url) or self.refused_redirects.get(
+                        result.url
+                    )
+                    where = f" to {target}" if target else ""
+                    result.errors = [f"HTTP {response.status} redirect{where} not followed"]
+                    return result
                 result.errors = [f"HTTP {response.status}"]
                 if response.status not in TRANSIENT_STATUSES:
                     return result
@@ -244,7 +317,7 @@ class BrowserScraper(BaseScraper):
         if pause >= self.remaining(deadline):
             result.errors.append("retry exceeds remaining run deadline")
             return False
-        await asyncio.sleep(pause)
+        self.pacer.cool_down(pause)  # the retry waits for this and for the spacing
         return True
 
     @staticmethod

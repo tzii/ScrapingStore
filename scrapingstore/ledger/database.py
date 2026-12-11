@@ -364,9 +364,19 @@ class DatabaseManager:
                 }
             )
 
+        # Every archive reference must point at HTML that is stored now or already was.
+        detail_entries = (archived_manifest.get("detail_pages") or {}).get("pages", []) or []
+        referenced = {row["raw_blob_sha256"] for row in page_rows if row["raw_blob_sha256"]} | {
+            str(entry["raw_blob_sha256"])
+            for entry in detail_entries
+            if isinstance(entry, dict) and entry.get("raw_blob_sha256")
+        }
+        unstored = referenced - set(blobs_to_store)
+
         run_table = _table(CollectionRun)
         observation_table = _table(ProductObservation)
         page_table = _table(PageRecord)
+        blob_table = _table(RawPageBlob)
 
         with self.engine.begin() as connection:
             self._lock_collection_write(connection)
@@ -409,6 +419,19 @@ class DatabaseManager:
                 or manifest["products_accepted"] != len(observations)
             ):
                 raise ValueError("products_accepted must equal the number of archived observations")
+
+            if unstored:
+                present = set(
+                    connection.execute(
+                        select(blob_table.c.sha256).where(blob_table.c.sha256.in_(unstored))
+                    ).scalars()
+                )
+                missing = sorted(unstored - present)
+                if missing:
+                    raise ValueError(
+                        f"the manifest refers to {len(missing)} raw page(s) that are not archived "
+                        f"(first: {missing[0][:12]})"
+                    )
 
             for sha, (gz_bytes, raw_len) in blobs_to_store.items():
                 stmt = insert(RawPageBlob).values(

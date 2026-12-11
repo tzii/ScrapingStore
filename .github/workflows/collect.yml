@@ -56,15 +56,17 @@ jobs:
           scrapingstore scrape --source itch --type static --pages 2 --delay 2 \
             --no-dashboard --no-export
           scrape=$?
+          # The raw XML of exactly this run (stale pages removed, top-sellers-run.json names it).
           python scripts/export_raw_pages.py --db collected/itch/data/products.db \
             --out collected/itch/raw --name top-sellers --ext xml
+          export=$?
           {
             echo "## itch.io: changes since the previous run"
             echo '```'
             scrapingstore diff @prev @latest 2>&1 || echo "(no earlier run to compare with)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          exit $scrape
+          exit $(( scrape || export ))
 
       - name: Sandbox control (a static store must show no changes)
         id: sandbox
@@ -84,7 +86,9 @@ jobs:
           control=$?
           exit $(( scrape || control ))
 
+      # Saved even when a step failed: a failed run is evidence too.
       - name: Save the collected data
+        id: save
         if: ${{ !cancelled() }}
         working-directory: collected
         run: |
@@ -101,9 +105,11 @@ jobs:
             git push origin collected-data
           fi
 
+      # Published only when everything held: both collections, the control and the save. A
+      # failed control means the collector itself is in doubt, so its report is not shown.
       - name: Build the report from the real runs
         id: site
-        if: ${{ !cancelled() }}
+        if: ${{ success() && steps.itch.outcome == 'success' && steps.sandbox.outcome == 'success' && steps.save.outcome == 'success' }}
         env:
           SCRAPINGSTORE_HOME: ${{ github.workspace }}/collected/itch
         run: |
@@ -115,7 +121,7 @@ jobs:
           echo "ready=yes" >> "$GITHUB_OUTPUT"
 
       - name: Keep the report as a Pages artifact
-        if: ${{ !cancelled() && steps.site.outputs.ready == 'yes' }}
+        if: ${{ success() && steps.site.outputs.ready == 'yes' }}
         uses: actions/upload-pages-artifact@v5
         with:
           path: site/
@@ -129,8 +135,10 @@ jobs:
   deploy-pages:
     # Off until the repository's Pages source is set to "GitHub Actions" and the variable
     # PAGES_FROM_ACTIONS is set to true. Until then Pages keeps serving main:/docs.
+    # success(): only after a collect job that did not fail (it fails when either collection
+    # or the control failed, or the data could not be saved).
     needs: collect
-    if: ${{ !cancelled() && needs.collect.outputs.site == 'yes' && vars.PAGES_FROM_ACTIONS == 'true' }}
+    if: ${{ success() && needs.collect.result == 'success' && needs.collect.outputs.site == 'yes' && vars.PAGES_FROM_ACTIONS == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       pages: write

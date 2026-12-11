@@ -155,10 +155,13 @@ def _generate_pipeline_dashboard(
         snapshot = ReportSnapshot.from_products(products, run=run, history=history, **options)
     else:
         resolved = db.resolve_run_id(run_id)
+        manifest = db.get_run(resolved)
         snapshot = ReportSnapshot.from_products(
             db.get_run_products(resolved),
-            run=db.get_run(resolved),
-            scope=f"Collection run {resolved}",
+            run=manifest,
+            scope=_scope_label(scope, [(manifest or {}, [])])
+            if scope
+            else f"Collection run {resolved}",
             collection_label="Selected collection",
         )
     destination = dashboard_path or str(get_settings().dashboard_html_path)
@@ -188,6 +191,8 @@ def _persist_collection(
     if not gate["passed"]:
         run.degraded_reasons.extend(gate["reasons"])
 
+    for page in run.pages:
+        page.archived = archive_html
     for detail in run.detail_pages:
         detail.archived = archive_html
 

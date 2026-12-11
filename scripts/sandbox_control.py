@@ -10,8 +10,9 @@ Reads the SQLite ledger with the standard library only (it does not import scrap
     python scripts/sandbox_control.py --db collected/sandbox/data/products.db \\
         [--summary "$GITHUB_STEP_SUMMARY"]
 
-Exit status: 0 when the latest run matches the ground truth and, if there is an earlier
-run, agrees with it on every product; 1 otherwise.
+Exit status: 0 when the latest run is complete and matches the ground truth exactly and,
+if there is an earlier run, that run is complete and exact too and the two agree on every
+product (name, price, currency, stock, URL, categories); 1 otherwise.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ assert _spec is not None and _spec.loader is not None
 accuracy = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(accuracy)
 
-COMPARED = ("name", "price_minor", "currency", "availability")
+COMPARED = ("name", "price_minor", "currency", "availability", "product_url")
 
 
 def collected_runs(db: Path) -> List[Tuple[str, Dict[str, Any]]]:
@@ -107,6 +108,10 @@ def control(db: Path, expected_path: Path) -> Tuple[bool, str]:
 
     previous_id, previous = runs[-2]
     _, previous_rows = accuracy.load_run(db, previous_id)
+    previous_report = accuracy.score(expected, previous_rows)
+    previous_ok = (
+        accuracy.exact(previous_report, len(expected)) and previous.get("status") == "complete"
+    )
     diff = compare(previous_rows, rows)
     gap = (_started(latest) - _started(previous)).total_seconds()
     gap_text = f"{gap / 3600:.1f} hours" if gap >= 3600 else f"{gap / 60:.0f} minutes"
@@ -133,7 +138,14 @@ def control(db: Path, expected_path: Path) -> Tuple[bool, str]:
         lines.append("**The sandbox looked different between the two runs:**")
         for field, found in diff["changes"].items():
             lines.extend(f"- {field}: {item}" for item in found[:10])
-    return ok and stable, "\n".join(lines)
+    if not previous_ok:
+        lines.append("")
+        lines.append(
+            f"**The earlier run `{previous_id[:8]}` ({previous.get('status')}) is not a complete, "
+            "exact match with the ground truth, so this pair shows nothing about stability.**"
+        )
+        lines.extend(f"- {m}" for m in previous_report["mismatches"][:10])
+    return ok and stable and previous_ok, "\n".join(lines)
 
 
 def main(argv: List[str] | None = None) -> int:

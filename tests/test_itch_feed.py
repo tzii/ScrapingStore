@@ -145,6 +145,33 @@ def test_a_dtd_is_refused():
     assert "DTD" in result.errors[0]
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-8-sig", "utf-32"])
+def test_a_dtd_is_refused_in_any_encoding(encoding):
+    text = (
+        f'<?xml version="1.0" encoding="{encoding.split("-sig")[0]}"?>'
+        "<!-- a comment first --><!DOCTYPE rss><rss><channel></channel></rss>"
+    )
+    raw = text.encode(encoding)
+    if encoding in ("utf-16-le", "utf-16-be"):  # no BOM: expat must detect it from "<?"
+        raw = text.replace(f' encoding="{encoding}"', ' encoding="utf-16"').encode(encoding)
+    result = parse_feed(raw, DEFAULT_FEED_URL, 1)
+    if encoding == "utf-32":  # expat cannot read UTF-32 at all: refused as not XML
+        assert result.status == "failed" and "not XML" in result.errors[0]
+        return
+    assert result.status == "failed"
+    assert result.errors == ["layout_unrecognized: feed declares a DTD; refused"]
+
+
+def test_a_utf16_feed_without_a_dtd_is_read():
+    raw = (FIXTURES / "top-sellers-page-1.xml").read_bytes().decode("utf-8")
+    raw = raw.replace('encoding="UTF-8"', 'encoding="UTF-16"').replace(
+        "encoding='UTF-8'", "encoding='UTF-16'"
+    )
+    result = parse_feed(raw.encode("utf-16"), DEFAULT_FEED_URL, 1)
+    assert result.status == "success", result.errors
+    assert len(result.products) == 36
+
+
 def test_html_instead_of_rss_is_a_layout_failure():
     result = parse_feed(b"<html><body>Rate limited</body></html>", DEFAULT_FEED_URL, 1)
     assert result.status == "failed"
@@ -164,13 +191,29 @@ def test_a_channel_without_items_is_the_end_of_the_feed():
         ("15.00€", "EUR", "known"),
         ("2.00", "USD", "known"),
         ("$2.00", "EUR", "ambiguous"),
-        ("CA$5.00", "CAD", "ambiguous"),
+        ("CA$5.00", "CAD", "unsupported"),
+        ("CA$5.00", "USD", "unsupported"),
         ("¥500", "JPY", "unsupported"),
+        ("5.00", "CAD", "unsupported"),
+        ("2.00", "", "ambiguous"),
+        ("$2.00", "", "ambiguous"),
+        ("2.00", "usd", "known"),
         (None, "USD", "missing"),
     ],
 )
 def test_feed_price_checks_the_symbol_against_the_currency(price, currency, status):
-    assert feed_price(price, currency).status == status
+    parsed = feed_price(price, currency)
+    assert parsed.status == status
+    if status != "known":
+        assert parsed.value is None
+
+
+def test_feed_price_never_invents_a_currency():
+    assert feed_price("2.00", "").currency == ""
+    assert feed_price("5.00", "CAD").currency == "CAD"
+    assert feed_price("CA$5.00", "CAD").currency == "CAD"
+    assert feed_price(None, "").currency == ""
+    assert feed_price("2.00", "usd").currency == "USD"
 
 
 def test_reparse_finds_the_adapter_from_the_run_manifest():
@@ -286,3 +329,16 @@ def test_report_scope_names_the_date_range_of_the_runs_shown(db_manager, tmp_pat
     assert "itch.io top sellers, 2026-12-11 to 2026-12-25 (2 runs)" in out.read_text("utf-8")
     with pytest.raises(ValueError, match="unknown placeholder"):
         _generate_pipeline_dashboard(db_manager, str(out), scope="{start}")
+
+
+def test_a_single_run_report_uses_the_scope_too(db_manager, tmp_path):
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+
+    raw = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
+    run_id = _save_feed_run(db_manager, raw, "2026-12-11T07:23:00+00:00")
+    out = tmp_path / "one" / "index.html"
+    out.parent.mkdir()
+    _generate_pipeline_dashboard(
+        db_manager, str(out), run_id=run_id, scope="itch.io top sellers on {first} ({runs} run)"
+    )
+    assert "itch.io top sellers on 2026-12-11 (1 run)" in out.read_text("utf-8")

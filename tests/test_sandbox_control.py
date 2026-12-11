@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -53,6 +54,7 @@ def _collect(
         products,
         {**run.manifest(), "history_version": HISTORY_VERSION},
         raw_pages=run.raw_pages,
+        extra_blobs=run.raw_detail_pages,
     )
     return run.run_id
 
@@ -84,6 +86,31 @@ def test_a_price_or_stock_difference_fails(ledger):
     assert "| price_minor | 1 |" in text and "| availability | 1 |" in text
     assert "- price_minor: id 3:" in text and "-> 999" in text
     assert "- availability: id 4: 'Out of Stock' -> 'In Stock'" in text
+
+
+def test_an_earlier_run_that_is_not_exact_fails_the_control(ledger):
+    db, path = ledger
+
+    def moved(product: Product) -> None:
+        if product.source_id == "3":  # same id, price and stock; a different product URL
+            product.product_url = "https://sandbox.oxylabs.io/products/3-renamed"
+
+    _collect(db, DAY_ONE, tweak=moved)
+    _collect(db, DAY_ONE + timedelta(days=1))
+    ok, text = control(path, FIXTURES / "expected.json")
+    assert not ok
+    assert "| product_url | 1 |" in text
+    assert "is not a complete, exact match with the ground truth" in text
+    assert "products/3-renamed" in text
+
+
+def test_an_incomplete_earlier_run_fails_the_control(ledger):
+    db, path = ledger
+    _collect(db, DAY_ONE, details=False)  # stock Unknown: not an exact match
+    _collect(db, DAY_ONE + timedelta(days=1))
+    ok, text = control(path, FIXTURES / "expected.json")
+    assert not ok
+    assert "so this pair shows nothing about stability" in text
 
 
 def test_a_short_gap_is_shown_in_minutes(ledger):
@@ -122,9 +149,96 @@ def test_reparsed_copies_are_not_counted_as_collections(ledger):
 
 def test_raw_pages_are_exported_byte_for_byte(ledger, tmp_path):
     db, path = ledger
-    _collect(db, DAY_ONE)
+    run_id = _collect(db, DAY_ONE)
     written = export(path, tmp_path / "raw", "products", "html")
-    assert [p.name for p in written] == ["products-page-1.html", "products-page-2.html"]
-    for page, out in zip((1, 2), written, strict=True):
+    assert [p.name for p in written] == [
+        "products-page-1.html",
+        "products-page-2.html",
+        "products-run.json",
+    ]
+    for page, out in zip((1, 2), written, strict=False):
         fixture = Path(FIXTURES / "listing" / f"page-{page}.html").read_bytes()
         assert hashlib.sha256(out.read_bytes()).digest() == hashlib.sha256(fixture).digest()
+    index = json.loads(written[-1].read_text(encoding="utf-8"))
+    assert index["run_id"] == run_id and index["status"] == "complete"
+    assert [p["file"] for p in index["pages"]] == ["products-page-1.html", "products-page-2.html"]
+
+
+def test_the_export_mirrors_only_the_latest_run(ledger, tmp_path):
+    db, path = ledger
+    _collect(db, DAY_ONE)
+    out = tmp_path / "raw"
+    export(path, out, "products", "html")
+    (out / "products-page-7.html").write_text("left over from an older layout")
+
+    one_page = _listing_run()
+    one_page.pages = one_page.pages[:1]
+    one_page.started_at = DAY_ONE + timedelta(days=1)
+    products = clean_products(one_page.products)
+    for product in products:
+        product.last_run_id = one_page.run_id
+    one_page.accepted_products = len(products)
+    db.save_collection(
+        products,
+        {**one_page.manifest(), "history_version": HISTORY_VERSION},
+        raw_pages=one_page.raw_pages,
+    )
+    export(path, out, "products", "html")
+    assert sorted(p.name for p in out.iterdir()) == ["products-page-1.html", "products-run.json"]
+    index = json.loads((out / "products-run.json").read_text(encoding="utf-8"))
+    assert index["run_id"] == one_page.run_id
+
+
+def test_the_export_fails_when_an_archived_page_is_missing(ledger, tmp_path):
+    import sqlite3
+
+    db, path = ledger
+    _collect(db, DAY_ONE)
+    db.close()
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("DELETE FROM rawpageblob")
+        connection.commit()
+    finally:
+        connection.close()
+    with pytest.raises(SystemExit, match="page 1: archived page .* is missing"):
+        export(path, tmp_path / "raw", "products", "html")
+
+
+def test_a_run_saved_without_html_has_no_dangling_archive_references(ledger, tmp_path):
+    """The daily control saves with --no-archive-html: checksums stay, references do not."""
+    import sqlite3
+
+    from scrapingstore.cli.app import _persist_collection
+
+    db, path = ledger
+    run = _listing_run()
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=FixtureSession())  # type: ignore[arg-type]
+    _persist_collection(db, run, data_dir=tmp_path / "data", archive_html=False)
+    manifest = json.loads((tmp_path / "data" / "runs" / f"{run.run_id}.json").read_text())
+    assert "persistence_error" not in json.dumps(manifest["errors"])
+    pages = manifest["pages"] + manifest["detail_pages"]["pages"]
+    assert len(pages) == 2 + 64
+    assert all(p["content_sha256"] and p["raw_blob_sha256"] is None for p in pages)
+    db.close()
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert connection.execute("SELECT COUNT(*) FROM rawpageblob").fetchone() == (0,)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM pagerecord WHERE raw_blob_sha256 IS NOT NULL"
+        ).fetchone() == (0,)
+    finally:
+        connection.close()
+
+
+def test_saving_a_reference_to_html_that_is_not_archived_is_refused(ledger):
+    db, path = ledger
+    run = _listing_run()
+    products = clean_products(run.products)
+    for product in products:
+        product.last_run_id = run.run_id
+    run.accepted_products = len(products)
+    with pytest.raises(ValueError, match="refers to 2 raw page\\(s\\) that are not archived"):
+        db.save_collection(products, {**run.manifest(), "history_version": HISTORY_VERSION})
+    assert db.list_runs(limit=5) == []

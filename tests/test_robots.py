@@ -56,6 +56,29 @@ def rules(text: str) -> RobotsRules:
         ("User-agent: other\nDisallow: /", "/x", True),
         # Comments and unknown lines are ignored.
         ("# hi\nHost: x\nUser-agent: * # all\nDisallow: /p # private", "/p/1", False),
+        # Second review: an encoded "*" or "$" is a literal, never a wildcard or an anchor.
+        ("User-agent: *\nDisallow: /item/\nAllow: /item/%2A$", "/item/hidden", False),
+        ("User-agent: *\nDisallow: /item/\nAllow: /item/%2A$", "/item/*", True),
+        ("User-agent: *\nDisallow: /item/\nAllow: /item/%2A$", "/item/%2A", True),
+        ("User-agent: *\nDisallow: /a%24b", "/a$b", False),
+        ("User-agent: *\nDisallow: /a%24b", "/a", True),
+        # Specificity is measured on the canonical form, not on how the pattern is spelled.
+        ("User-agent: *\nAllow: /%70%72%69%76\nDisallow: /private", "/private", False),
+        ("User-agent: *\nAllow: /%70%72%69%76", "/priv", True),
+        ("User-agent: *\nDisallow: /%70%72%69%76", "/private", False),
+        # Encoded reserved characters stay distinct from their unencoded form.
+        ("User-agent: *\nDisallow: /a%2Fb", "/a/b", True),
+        ("User-agent: *\nDisallow: /a%2fb", "/a%2Fb", False),
+        # Non-ASCII is compared as UTF-8 percent-encoding on both sides.
+        ("User-agent: *\nDisallow: /caf\u00e9", "/caf%C3%A9", False),
+        # Crawl-delay does not end the list of user agents a group applies to.
+        ("User-agent: other\nCrawl-delay: 5\nUser-agent: ScrapingStore\nDisallow: /x", "/x", False),
+        (
+            "User-agent: ScrapingStore\nCrawl-delay: 5\nUser-agent: other\nDisallow: /x\n"
+            "User-agent: *\nAllow: /",
+            "/x",
+            False,
+        ),
     ],
 )
 def test_rules(robots, path, allowed):
@@ -65,6 +88,30 @@ def test_rules(robots, path, allowed):
 def test_crawl_delay_is_read_from_the_matching_group():
     assert rules("User-agent: *\nCrawl-delay: 4\nDisallow:").crawl_delay == 4.0
     assert rules("User-agent: other\nCrawl-delay: 9").crawl_delay is None
+    shared = "User-agent: ScrapingStore\nCrawl-delay: 5\nUser-agent: other\nDisallow: /x"
+    assert rules(shared).crawl_delay == 5.0
+    assert rules("User-agent: *\nCrawl-delay: -3\nCrawl-delay: nan").crawl_delay is None
+
+
+def test_concurrent_checks_fetch_robots_once():
+    import threading
+    import time as _time
+
+    class SlowFetch(Fetches):
+        def __call__(self, url: str, user_agent: str, timeout: float) -> Tuple[Optional[int], str]:
+            _time.sleep(0.05)
+            return super().__call__(url, user_agent, timeout)
+
+    fetch = SlowFetch((200, "User-agent: *\nDisallow: /private"))
+    policy = RobotsPolicy(UA, fetch=fetch)
+    threads = [
+        threading.Thread(target=policy.check, args=("https://example.test/a",)) for _ in range(5)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert fetch.urls == ["https://example.test/robots.txt"]
 
 
 class Fetches:

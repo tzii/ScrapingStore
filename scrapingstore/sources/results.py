@@ -29,12 +29,19 @@ class PageResult:
     elapsed_ms: Optional[float] = None
     bytes_received: Optional[int] = None
     raw_html: Optional[bytes] = field(default=None, repr=False)
-    raw_blob_sha256: Optional[str] = None
+    content_sha256: Optional[str] = None
+    # False when the run was saved with --no-archive-html: the page was read, not kept.
+    archived: bool = True
 
     def set_raw_html(self, content: bytes) -> None:
         self.raw_html = content
         self.bytes_received = len(content)
-        self.raw_blob_sha256 = hashlib.sha256(content).hexdigest()
+        self.content_sha256 = hashlib.sha256(content).hexdigest()
+
+    @property
+    def raw_blob_sha256(self) -> Optional[str]:
+        """The archive reference: set only when the page's HTML is kept in the ledger."""
+        return self.content_sha256 if self.archived else None
 
     def manifest(self) -> Dict[str, Any]:
         return {
@@ -50,6 +57,7 @@ class PageResult:
             "source_end": self.source_end,
             "outside_scope": self.outside_scope,
             "fingerprint": self.fingerprint,
+            "content_sha256": self.content_sha256,
             "raw_blob_sha256": self.raw_blob_sha256,
             "errors": self.errors,
         }
@@ -142,7 +150,11 @@ class ScrapeRunResult:
 
     @property
     def raw_pages(self) -> Dict[int, bytes]:
-        return {page.number: page.raw_html for page in self.pages if page.raw_html is not None}
+        return {
+            page.number: page.raw_html
+            for page in self.pages
+            if page.raw_html is not None and page.archived
+        }
 
     @property
     def raw_detail_pages(self) -> List[bytes]:
