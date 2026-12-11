@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Union
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 from scrapingstore import PARSER_VERSION
 from scrapingstore.ledger.models import Product
@@ -106,7 +106,8 @@ def _extract_rating(card: Tag) -> Optional[float]:
 
 def parse_card(card: Tag, listing_url: str) -> Product:
     title = card.find("h4")
-    if title is None or not title.get_text(strip=True):
+    name = _visible_text(title) if isinstance(title, Tag) else ""
+    if not isinstance(title, Tag) or not name:
         raise ValueError("missing product title")
     price = extract_price(card)
     link = card.select_one("a.card-header[href]") or title.find_parent("a", href=True)
@@ -122,27 +123,25 @@ def parse_card(card: Tag, listing_url: str) -> Product:
             if parsed.query:
                 source_id = None
 
-    availability_element = card.select_one(
-        "[data-availability], .availability, [itemprop='availability']"
-    )
-    if availability_element:
-        raw_availability = str(
-            availability_element.get("data-availability")
-            or availability_element.get("content")
-            or availability_element.get_text(" ", strip=True)
-        )
+    # Machine-readable values are read as given; text counts only where it is shown.
+    stated = [
+        str(el.get("data-availability") or el.get("content") or "")
+        or (_visible_text(el) if _rendered(el) else "")
+        for el in card.select("[data-availability], .availability, [itemprop='availability']")
+    ]
+    raw_availability = next((value for value in stated if value), "")
+    if raw_availability:
         availability, reason = availability_signal(raw_availability)
     else:
         # No stock field on the card. Purchase buttons are shown whether or not the item
         # is in stock, so they are not evidence: record Unknown rather than guess.
-        raw_availability = ""
         availability, reason = "Unknown", "listing card shows no availability"
     image_url = extract_image_url(card, listing_url)
     categories = _extract_categories(card, image_url)
     rating = _extract_rating(card)
 
     return Product(
-        name=title.get_text(" ", strip=True),
+        name=name,
         price=price.value,
         price_raw=price.raw,
         price_status=price.status,
@@ -202,23 +201,45 @@ _HIDING_STYLE = re.compile(
 _NOT_RENDERED = {"template", "noscript", "script", "style", "head", "title"}
 
 
-def _rendered(element: Tag) -> bool:
-    """False when the markup itself hides the element or one of its ancestors.
+def _hides(tag: Tag) -> bool:
+    """True when the markup hides this element (and so everything inside it).
 
     Covers the `hidden` attribute, aria-hidden="true", inline display:none or
-    visibility:hidden, and content inside <template>/<noscript>. Stylesheets and classes are
-    not evaluated, so this rules out what the HTML hides, not everything CSS could.
+    visibility:hidden, and content of <template>, <noscript>, <script> and the like.
+    Stylesheets and classes are not evaluated, so this rules out what the HTML hides, not
+    everything CSS could.
     """
+    if tag.name in _NOT_RENDERED or tag.has_attr("hidden"):
+        return True
+    if str(tag.get("aria-hidden") or "").strip().casefold() == "true":
+        return True
+    return bool(_HIDING_STYLE.search(str(tag.get("style") or "")))
+
+
+def _rendered(element: Tag) -> bool:
+    """False when the markup hides the element or one of its ancestors."""
     node: Optional[Tag] = element
     while node is not None and node.name != "[document]":
-        if node.name in _NOT_RENDERED or node.has_attr("hidden"):
-            return False
-        if str(node.get("aria-hidden") or "").strip().casefold() == "true":
-            return False
-        if _HIDING_STYLE.search(str(node.get("style") or "")):
+        if _hides(node):
             return False
         node = node.parent
     return True
+
+
+def _visible_text(element: Tag) -> str:
+    """The element's text without anything a hidden descendant (or a comment) holds."""
+    parts: List[str] = []
+
+    def walk(tag: Tag) -> None:
+        for child in tag.children:
+            if isinstance(child, Tag):
+                if not _hides(child):
+                    walk(child)
+            elif type(child) is NavigableString:  # not Comment, CData, Script, Stylesheet...
+                parts.append(str(child))
+
+    walk(element)
+    return " ".join(" ".join(parts).split())
 
 
 @dataclass(frozen=True)
@@ -242,14 +263,18 @@ def parse_detail_availability(content: Union[str, bytes]) -> DetailAvailability:
     raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
     soup = BeautifulSoup(raw_bytes.decode("utf-8", errors="replace"), "html.parser")
     info = soup.select_one(".product-info-wrapper")
-    titles = [el for el in info.select("h2.title") if _rendered(el)] if info else []
-    title = titles[0].get_text(" ", strip=True) if titles else None
+    titles = [
+        text
+        for el in (info.select("h2.title") if info else [])
+        if _rendered(el) and (text := _visible_text(el))
+    ]
+    title = titles[0] if titles else None
     metas = soup.select("meta[property='og:availability']")
     meta_raw = str(metas[0].get("content") or "").strip() if len(metas) == 1 else ""
     shown = [
         text
         for el in (info.select("p.availability") if info else [])
-        if _rendered(el) and (text := el.get_text(" ", strip=True))
+        if _rendered(el) and (text := _visible_text(el))
     ]
     visible_raw = "; ".join(dict.fromkeys(shown))
     evidence = "; ".join(
