@@ -69,9 +69,7 @@ def _same_name(a: Optional[str], b: Optional[str]) -> bool:
     return " ".join((a or "").split()).casefold() == " ".join((b or "").split()).casefold()
 
 
-def apply_detail_availability(
-    product: Product, detail: DetailPageResult, content: Union[str, bytes], adapter: Any
-) -> None:
+def apply_detail_availability(product: Product, content: Union[str, bytes], adapter: Any) -> None:
     """Set product stock from a fetched detail page, refusing a page it cannot tie to it.
 
     The page must name the product (its title equals the listing name); otherwise the stock
@@ -96,7 +94,13 @@ def apply_detail_availability(
         else:
             product.availability = facts.availability
             product.availability_reason = facts.reason
-    detail.availability = product.availability
+
+
+def detail_page_count(run: ScrapeRunResult) -> int:
+    """How many detail records `resolve_detail_stock` makes: one per distinct product URL,
+    and one for each product without a URL. Progress totals use it."""
+    urls = {p.product_url for p in run.products if p.product_url}
+    return len(urls) + sum(1 for p in run.products if not p.product_url)
 
 
 def resolve_detail_stock(
@@ -112,6 +116,9 @@ def resolve_detail_stock(
     applied to every listing card with that URL. A product without such a URL keeps the
     listing's value and is recorded as skipped. Failures leave stock Unknown with the reason
     and make the run partial.
+
+    A detail record belongs to the first card with its URL (the one the ledger keeps when
+    cards repeat): later cards reuse the page, but their result never rewrites the record.
     """
     host = urlsplit(run.source_url).netloc.lower()
     run.configuration["stock_source"] = "detail_pages"
@@ -123,11 +130,12 @@ def resolve_detail_stock(
             continue
         detail = DetailPageResult(product.source_key, url)
         run.detail_pages.append(detail)
+        if url:
+            done[url] = detail
         if not url or urlsplit(url).netloc.lower() != host:
             detail.status = "skipped"
             detail.errors.append("no product URL on the listing's host")
         else:
-            done[url] = detail
             outcome = fetch(url)
             detail.http_status = outcome.http_status
             detail.attempts = outcome.attempts
@@ -144,6 +152,8 @@ def resolve_detail_stock(
                 detail.status = "success"
                 detail.set_raw_html(outcome.content)
         _apply(product, detail, adapter)
+        if detail.status != "skipped":
+            detail.availability = product.availability
         if on_detail is not None:
             on_detail(detail, run)
     failed = sum(d.status == "failed" for d in run.detail_pages)
@@ -163,9 +173,8 @@ def _apply(product: Product, detail: DetailPageResult, adapter: Any) -> None:
         product.availability_reason = detail.failure_reason or (
             "detail page fetch failed: " + "; ".join(detail.errors or ["no response"])
         )
-        detail.availability = "Unknown"
     else:
-        apply_detail_availability(product, detail, detail.raw_html, adapter)
+        apply_detail_availability(product, detail.raw_html, adapter)
 
 
 class HttpDetailFetcher:
@@ -217,9 +226,13 @@ class HttpDetailFetcher:
             if wait > 0:
                 time.sleep(wait)
             started = time.monotonic()
+            left = self._left(started)
+            if left is not None and left <= 0:  # the wait itself ran past the deadline
+                outcome.errors.append("run deadline exceeded")
+                outcome.reason = "run deadline exceeded before the detail page was fetched"
+                return outcome
             self.next_start = started + self.delay
             outcome.attempts = attempt
-            left = self._left(started)
             request_timeout = self.timeout if left is None else max(0.001, min(self.timeout, left))
             retry_after: Optional[str] = None
             try:
