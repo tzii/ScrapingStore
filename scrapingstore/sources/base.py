@@ -34,9 +34,7 @@ class SourceAdapter(Protocol):
 
     def page_url(self, base_url: str, number: int) -> str: ...
 
-    def parse_page(
-        self, content: Union[str, bytes], url: str, number: int
-    ) -> "PageResult": ...
+    def parse_page(self, content: Union[str, bytes], url: str, number: int) -> "PageResult": ...
 
 
 def default_page_url(base_url: str, number: int) -> str:
@@ -82,9 +80,7 @@ def parse_price(raw: Optional[str], *, allow_currencies: Tuple[str, ...] = ("EUR
         if currency not in allow_currencies:
             return ParsedPrice(None, raw, "unsupported", currency=currency)
 
-    text = re.sub(
-        r"^(?:€|\$|£|EUR|USD|GBP)\s*|\s*(?:€|\$|£|EUR|USD|GBP)$", "", text
-    ).strip()
+    text = re.sub(r"^(?:€|\$|£|EUR|USD|GBP)\s*|\s*(?:€|\$|£|EUR|USD|GBP)$", "", text).strip()
 
     patterns = (
         r"\d+(?:[.,]\d{2})?",
@@ -116,14 +112,10 @@ def availability_signal(text: str) -> Tuple[str, Optional[str]]:
     """Classify availability text while flagging contradictions explicitly."""
     lower = text.casefold()
     negative = bool(
-        re.search(
-            r"\b(not in stock|out of stock|unavailable|sold out|outofstock)\b", lower
-        )
+        re.search(r"\b(not in stock|out of stock|unavailable|sold out|outofstock)\b", lower)
     )
     remaining = re.sub(r"not in stock|out of stock|outofstock", "", lower)
-    positive = bool(
-        re.search(r"\bin stock\b|\binstock\b|\badd to (basket|cart)\b", remaining)
-    )
+    positive = bool(re.search(r"\bin stock\b|\binstock\b|\badd to (basket|cart)\b", remaining))
     if positive and negative:
         return "Unknown", "conflicting availability signals"
     if negative:

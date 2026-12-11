@@ -45,9 +45,7 @@ class PageResult:
             "rejected_cards": self.rejected_cards,
             "attempts": self.attempts,
             "http_status": self.http_status,
-            "elapsed_ms": round(self.elapsed_ms, 2)
-            if self.elapsed_ms is not None
-            else None,
+            "elapsed_ms": round(self.elapsed_ms, 2) if self.elapsed_ms is not None else None,
             "bytes_received": self.bytes_received,
             "source_end": self.source_end,
             "outside_scope": self.outside_scope,
@@ -94,26 +92,18 @@ class ScrapeRunResult:
 
     @property
     def raw_pages(self) -> Dict[int, bytes]:
-        return {
-            page.number: page.raw_html
-            for page in self.pages
-            if page.raw_html is not None
-        }
+        return {page.number: page.raw_html for page in self.pages if page.raw_html is not None}
 
     @property
     def status(self) -> str:
         if self.stop_reason == "cancelled":
             return "cancelled"
         successful = any(
-            page.status in ("success", "empty", "partial")
-            for page in self.relevant_pages
+            page.status in ("success", "empty", "partial") for page in self.relevant_pages
         )
         incomplete = (
             bool(self.errors)
-            or any(
-                p.status in ("failed", "partial") or p.errors
-                for p in self.relevant_pages
-            )
+            or any(p.status in ("failed", "partial") or p.errors for p in self.relevant_pages)
             or self.stop_reason not in ("page_limit", "source_end")
         )
         if not successful:
@@ -124,9 +114,7 @@ class ScrapeRunResult:
             return "degraded"
         return "complete" if self.products else "empty"
 
-    def finish(
-        self, reason: str, *, allow_source_end: bool = True
-    ) -> "ScrapeRunResult":
+    def finish(self, reason: str, *, allow_source_end: bool = True) -> "ScrapeRunResult":
         ends = [
             page.number
             for page in self.pages
@@ -149,12 +137,8 @@ class ScrapeRunResult:
 
     def manifest(self) -> Dict[str, Any]:
         products = self.products
-        latencies = [
-            p.elapsed_ms for p in self.relevant_pages if p.elapsed_ms is not None
-        ]
-        total_bytes = sum(
-            p.bytes_received or 0 for p in self.relevant_pages
-        )
+        latencies = [p.elapsed_ms for p in self.relevant_pages if p.elapsed_ms is not None]
+        total_bytes = sum(p.bytes_received or 0 for p in self.relevant_pages)
         payload: Dict[str, Any] = {
             "run_id": self.run_id,
             "short_id": self.short_id,
@@ -175,9 +159,7 @@ class ScrapeRunResult:
             "stop_reason": self.stop_reason,
             "parser_version": PARSER_VERSION,
             "pages_attempted": len(self.pages),
-            "pages_succeeded": sum(
-                p.status in ("success", "empty") for p in self.relevant_pages
-            ),
+            "pages_succeeded": sum(p.status in ("success", "empty") for p in self.relevant_pages),
             "pages_failed": sum(p.status == "failed" for p in self.relevant_pages),
             "pages_partial": sum(p.status == "partial" for p in self.relevant_pages),
             "pages_outside_scope": sum(p.outside_scope for p in self.pages),
@@ -187,9 +169,7 @@ class ScrapeRunResult:
             "missing_prices": sum(p.price is None for p in products),
             "weak_identities": sum(p.identity_kind == "weak" for p in products),
             "total_bytes": total_bytes,
-            "avg_page_ms": round(sum(latencies) / len(latencies), 2)
-            if latencies
-            else None,
+            "avg_page_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
             "errors": self.errors,
             "degraded_reasons": self.degraded_reasons,
             "configuration": self.configuration,
@@ -200,9 +180,7 @@ class ScrapeRunResult:
         return payload
 
 
-def clean_products(
-    products: List[Product], warnings: Optional[List[str]] = None
-) -> List[Product]:
+def clean_products(products: List[Product], warnings: Optional[List[str]] = None) -> List[Product]:
     """Normalize observations without inventing prices or collapsing distinct identities."""
     cleaned: List[Product] = []
     seen: dict[str, Product] = {}
@@ -215,8 +193,7 @@ def clean_products(
             fields = ("name", "price", "currency", "availability", "product_url")
             if any(getattr(previous, key) != getattr(product, key) for key in fields):
                 message = (
-                    f"Conflicting observations for identity {product.source_key}; "
-                    "kept the first"
+                    f"Conflicting observations for identity {product.source_key}; kept the first"
                 )
                 if warnings is None:
                     raise ValueError(message)

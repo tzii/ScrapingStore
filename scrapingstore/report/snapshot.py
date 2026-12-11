@@ -68,9 +68,7 @@ def _normalize_row(raw: Dict[str, Any]) -> Dict[str, Any]:
         text = str(scraped).strip()
         try:
             norm = text[:-1] + "+00:00" if text.endswith("Z") else text
-            scraped_iso = as_utc(datetime.fromisoformat(norm)).isoformat().replace(
-                "+00:00", "Z"
-            )
+            scraped_iso = as_utc(datetime.fromisoformat(norm)).isoformat().replace("+00:00", "Z")
         except ValueError:
             scraped_iso = None
 
@@ -108,9 +106,7 @@ def _normalize_row(raw: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _compute_freshness(
-    products: List[Dict[str, Any]], generated_at: datetime
-) -> Dict[str, Any]:
+def _compute_freshness(products: List[Dict[str, Any]], generated_at: datetime) -> Dict[str, Any]:
     """Attach UTC observation age metadata at report-generation time without altering stock."""
     counts = {"recent": 0, "stale": 0, "unknown": 0, "future": 0}
     for product in products:
@@ -140,9 +136,7 @@ def _compute_freshness(
 
 def _top_products(products: Sequence[Dict[str, Any]], n: int = 10) -> List[Dict[str, Any]]:
     eur = [
-        p
-        for p in products
-        if p.get("price") is not None and (p.get("currency") or "EUR") == "EUR"
+        p for p in products if p.get("price") is not None and (p.get("currency") or "EUR") == "EUR"
     ]
     eur.sort(key=lambda p: (-float(p["price"]), p["name"]))
     return [
@@ -207,14 +201,18 @@ def _build_context(
             except ValueError:
                 pass
     coverage = field_coverage(prod_models)
-    health_score = round(
-        (
-            coverage["known_price_rate"] * 0.45
-            + coverage["real_image_rate"] * 0.25
-            + coverage["strong_identity_rate"] * 0.30
+    health_score = (
+        round(
+            (
+                coverage["known_price_rate"] * 0.45
+                + coverage["real_image_rate"] * 0.25
+                + coverage["strong_identity_rate"] * 0.30
+            )
+            * 100
         )
-        * 100
-    ) if products else 0
+        if products
+        else 0
+    )
 
     return {
         "version": __version__,
@@ -267,11 +265,7 @@ def _previous_complete_prices(
     """
     for manifest, products in reversed(history[:-1]):
         if manifest.get("status") == "complete":
-            return [
-                float(p.price)
-                for p in products
-                if p.price is not None and p.currency == "EUR"
-            ]
+            return [float(p.price) for p in products if p.price is not None and p.currency == "EUR"]
     return None
 
 
@@ -311,4 +305,3 @@ class ReportSnapshot:
             context["possibly_delisted"] = detect_possibly_delisted(history)
 
         return cls(context)
-

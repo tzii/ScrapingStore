@@ -20,9 +20,7 @@ def price_to_minor(value: Optional[float]) -> Optional[int]:
     if value is None:
         return None
     return int(
-        (Decimal(str(value)) * Decimal("100")).quantize(
-            Decimal("1"), rounding=ROUND_HALF_UP
-        )
+        (Decimal(str(value)) * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     )
 
 
@@ -50,9 +48,7 @@ class Product(SQLModel, table=True):
     source_url: str
     source_id: Optional[str] = None
     product_url: Optional[str] = None
-    source_key: str = Field(
-        default_factory=lambda: "weak:" + str(uuid4()), unique=True, index=True
-    )
+    source_key: str = Field(default_factory=lambda: "weak:" + str(uuid4()), unique=True, index=True)
     identity_kind: str = "weak"
     parser_version: str = PARSER_VERSION
     last_run_id: Optional[str] = None
