@@ -20,13 +20,9 @@ def field_coverage(products: Sequence[Product]) -> Dict[str, float]:
             "category_rate": 0.0,
         }
     known_price = sum(1 for p in products if p.price is not None)
-    known_avail = sum(
-        1 for p in products if (p.availability or "").strip().casefold() != "unknown"
-    )
+    known_avail = sum(1 for p in products if (p.availability or "").strip().casefold() != "unknown")
     real_img = sum(
-        1
-        for p in products
-        if p.image_url and not p.image_url.strip().lower().startswith("data:")
+        1 for p in products if p.image_url and not p.image_url.strip().lower().startswith("data:")
     )
     strong_id = sum(1 for p in products if p.identity_kind in ("native", "url"))
     has_cat = sum(1 for p in products if p.category)
@@ -73,18 +69,14 @@ def evaluate_quality_gate(
                 "strong_identity_rate",
             )
         }
-        price_drop = (
-            baseline_summary["known_price_rate"] - metrics["known_price_rate"]
-        )
+        price_drop = baseline_summary["known_price_rate"] - metrics["known_price_rate"]
         if price_drop >= min_price_rate_drop:
             reasons.append(
                 f"price_selector_drift: known price rate dropped from "
                 f"{baseline_summary['known_price_rate']:.0%} to "
                 f"{metrics['known_price_rate']:.0%}"
             )
-        id_drop = (
-            baseline_summary["strong_identity_rate"] - metrics["strong_identity_rate"]
-        )
+        id_drop = baseline_summary["strong_identity_rate"] - metrics["strong_identity_rate"]
         if id_drop >= min_identity_rate_drop:
             reasons.append(
                 f"identity_contract_drift: strong identity rate dropped from "
@@ -92,8 +84,7 @@ def evaluate_quality_gate(
                 f"{metrics['strong_identity_rate']:.0%}"
             )
         avail_drop = (
-            baseline_summary["known_availability_rate"]
-            - metrics["known_availability_rate"]
+            baseline_summary["known_availability_rate"] - metrics["known_availability_rate"]
         )
         if avail_drop >= 0.35:
             reasons.append(

@@ -198,15 +198,11 @@ class DatabaseManager:
     def _migrate_legacy_catalog(self) -> None:
         """Keep the original v1 table intact as product_legacy_v1; migrate atomically."""
         if self.engine.dialect.name != "sqlite":
-            raise RuntimeError(
-                "Automatic legacy migration is supported only for SQLite"
-            )
+            raise RuntimeError("Automatic legacy migration is supported only for SQLite")
         with self.engine.begin() as connection:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             if inspect(connection).has_table("product_legacy_v1"):
-                raise RuntimeError(
-                    "Legacy backup already exists; refusing to overwrite it"
-                )
+                raise RuntimeError("Legacy backup already exists; refusing to overwrite it")
             rows = connection.execute(text("SELECT * FROM product")).mappings().all()
             products = []
             for row in rows:
@@ -223,9 +219,7 @@ class DatabaseManager:
                 product = Product.model_validate(values).model_dump()
                 product["scraped_at"] = as_utc(product["scraped_at"])
                 products.append(product)
-            connection.exec_driver_sql(
-                "ALTER TABLE product RENAME TO product_legacy_v1"
-            )
+            connection.exec_driver_sql("ALTER TABLE product RENAME TO product_legacy_v1")
             SQLModel.metadata.create_all(connection)
             if products:
                 connection.execute(_table(Product).insert(), products)
@@ -247,9 +241,7 @@ class DatabaseManager:
             statement = statement.on_conflict_do_update(
                 index_elements=["source_key"],
                 set_={
-                    key: getattr(statement.excluded, key)
-                    for key in values
-                    if key != "source_key"
+                    key: getattr(statement.excluded, key) for key in values if key != "source_key"
                 },
                 where=col(Product.scraped_at) <= statement.excluded.scraped_at,
             )
@@ -404,9 +396,7 @@ class DatabaseManager:
                 type(manifest["products_accepted"]) is not int
                 or manifest["products_accepted"] != len(observations)
             ):
-                raise ValueError(
-                    "products_accepted must equal the number of archived observations"
-                )
+                raise ValueError("products_accepted must equal the number of archived observations")
 
             for sha, (gz_bytes, raw_len) in blobs_to_store.items():
                 stmt = insert(RawPageBlob).values(
@@ -484,9 +474,7 @@ class DatabaseManager:
             if len(matches) == 1:
                 return str(matches[0])
             if len(matches) > 1:
-                raise ValueError(
-                    f"Ambiguous run prefix {ref!r}; matches {', '.join(matches[:5])}"
-                )
+                raise ValueError(f"Ambiguous run prefix {ref!r}; matches {', '.join(matches[:5])}")
             raise ValueError(f"Collection run {ref!r} was not found")
 
     def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
@@ -500,9 +488,7 @@ class DatabaseManager:
         with Session(self.engine) as session:
             records = session.exec(
                 select(CollectionRun)
-                .order_by(
-                    col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc()
-                )
+                .order_by(col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc())
                 .limit(limit)
             ).all()
             return [json.loads(record.manifest_json) for record in records]
@@ -529,18 +515,13 @@ class DatabaseManager:
                 raise ValueError(f"Collection run {run_id!r} was not found")
             manifest = json.loads(record.manifest_json)
             if manifest.get("history_version") != HISTORY_VERSION:
-                raise ValueError(
-                    f"Collection run {run_id!r} has no supported observation history"
-                )
+                raise ValueError(f"Collection run {run_id!r} has no supported observation history")
             observations = session.exec(
                 select(ProductObservation)
                 .where(ProductObservation.run_id == run_id)
                 .order_by(col(ProductObservation.position))
             ).all()
-            return [
-                Product.model_validate(json.loads(row.snapshot_json))
-                for row in observations
-            ]
+            return [Product.model_validate(json.loads(row.snapshot_json)) for row in observations]
 
     def get_latest_run(self) -> Optional[Dict[str, Any]]:
         runs = self.list_runs(limit=1)
@@ -570,17 +551,13 @@ class DatabaseManager:
                 session.expunge(product)
             record = session.exec(
                 select(CollectionRun)
-                .order_by(
-                    col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc()
-                )
+                .order_by(col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc())
                 .limit(1)
             ).first()
             latest_run = json.loads(record.manifest_json) if record else None
             return products, latest_run
 
-    def get_multi_run_history(
-        self, limit: int = 12
-    ) -> List[Tuple[Dict[str, Any], List[Product]]]:
+    def get_multi_run_history(self, limit: int = 12) -> List[Tuple[Dict[str, Any], List[Product]]]:
         """Return chronological (oldest -> newest) archived runs with their observations."""
         manifests = self.list_runs(limit=limit)
         archived = [m for m in manifests if m.get("history_version") == HISTORY_VERSION]
@@ -619,9 +596,7 @@ class DatabaseManager:
                         "availability_reason": data.get("availability_reason"),
                         "category": data.get("category", obs.category),
                         "image_url": data.get("image_url", obs.image_url),
-                        "parser_version": data.get(
-                            "parser_version", obs.parser_version
-                        ),
+                        "parser_version": data.get("parser_version", obs.parser_version),
                         "scraped_at": data.get("scraped_at"),
                     }
                 )
@@ -630,9 +605,7 @@ class DatabaseManager:
     def blame_product(self, query: str) -> Dict[str, Any]:
         """Git-blame style provenance: find which run last changed each field of a SKU."""
         with Session(self.engine) as session:
-            product = session.exec(
-                select(Product).where(Product.source_key == query)
-            ).first()
+            product = session.exec(select(Product).where(Product.source_key == query)).first()
             if product is None:
                 product = session.exec(
                     select(Product).where(col(Product.name).ilike(f"%{query}%"))
@@ -681,9 +654,7 @@ class DatabaseManager:
             logger.warning("No data to export")
             return False
 
-        destination = (
-            Path(output_path) if output_path else get_settings().csv_powerbi_path
-        )
+        destination = Path(output_path) if output_path else get_settings().csv_powerbi_path
         buf = io.StringIO()
         writer = csv.writer(buf, lineterminator="\n")
         writer.writerow(_EXPORT_COLUMNS)

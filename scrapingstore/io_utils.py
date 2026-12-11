@@ -57,8 +57,6 @@ def atomic_write_bytes(destination: Path | str, data: bytes) -> Path:
     return target
 
 
-def atomic_write_text(
-    destination: Path | str, text: str, *, encoding: str = "utf-8"
-) -> Path:
+def atomic_write_text(destination: Path | str, text: str, *, encoding: str = "utf-8") -> Path:
     """Atomically write UTF-8 text to destination."""
     return atomic_write_bytes(destination, text.encode(encoding))
