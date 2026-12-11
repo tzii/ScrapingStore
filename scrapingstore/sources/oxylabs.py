@@ -195,6 +195,30 @@ def parse_page(content: Union[str, bytes], url: str, number: int) -> PageResult:
 
 
 _SCHEMA_AVAILABILITY = {"instock": "In Stock", "outofstock": "Out of Stock"}
+_HIDING_STYLE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\s*(?:!important)?\s*(?:;|$)",
+    re.IGNORECASE,
+)
+_NOT_RENDERED = {"template", "noscript", "script", "style", "head", "title"}
+
+
+def _rendered(element: Tag) -> bool:
+    """False when the markup itself hides the element or one of its ancestors.
+
+    Covers the `hidden` attribute, aria-hidden="true", inline display:none or
+    visibility:hidden, and content inside <template>/<noscript>. Stylesheets and classes are
+    not evaluated, so this rules out what the HTML hides, not everything CSS could.
+    """
+    node: Optional[Tag] = element
+    while node is not None and node.name != "[document]":
+        if node.name in _NOT_RENDERED or node.has_attr("hidden"):
+            return False
+        if str(node.get("aria-hidden") or "").strip().casefold() == "true":
+            return False
+        if _HIDING_STYLE.search(str(node.get("style") or "")):
+            return False
+        node = node.parent
+    return True
 
 
 @dataclass(frozen=True)
@@ -212,17 +236,22 @@ def parse_detail_availability(content: Union[str, bytes]) -> DetailAvailability:
 
     The page states it twice: machine-readable in <meta property="og:availability"
     content="InStock|OutOfStock"> and as visible text in <p class="availability">. Both
-    must be present and agree; anything else is Unknown with the reason recorded.
+    must be present and agree; anything else is Unknown with the reason recorded. Only text
+    the markup does not hide counts as visible, and every such availability text must agree.
     """
     raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
     soup = BeautifulSoup(raw_bytes.decode("utf-8", errors="replace"), "html.parser")
     info = soup.select_one(".product-info-wrapper")
-    title_el = info.select_one("h2.title") if info else None
-    title = title_el.get_text(" ", strip=True) if title_el else None
+    titles = [el for el in info.select("h2.title") if _rendered(el)] if info else []
+    title = titles[0].get_text(" ", strip=True) if titles else None
     metas = soup.select("meta[property='og:availability']")
     meta_raw = str(metas[0].get("content") or "").strip() if len(metas) == 1 else ""
-    visible_el = info.select_one("p.availability") if info else None
-    visible_raw = visible_el.get_text(" ", strip=True) if visible_el else ""
+    shown = [
+        text
+        for el in (info.select("p.availability") if info else [])
+        if _rendered(el) and (text := el.get_text(" ", strip=True))
+    ]
+    visible_raw = "; ".join(dict.fromkeys(shown))
     evidence = "; ".join(
         part
         for part in (
@@ -232,7 +261,7 @@ def parse_detail_availability(content: Union[str, bytes]) -> DetailAvailability:
         if part
     )
     from_meta = _SCHEMA_AVAILABILITY.get(meta_raw.casefold())
-    from_text, _ = availability_signal(visible_raw)
+    from_text = {availability_signal(text)[0] for text in shown}
     if from_meta is None:
         return DetailAvailability(
             "Unknown", evidence or None, "detail page has no og:availability", title
@@ -241,7 +270,7 @@ def parse_detail_availability(content: Union[str, bytes]) -> DetailAvailability:
         return DetailAvailability(
             "Unknown", evidence, "detail page shows no availability text to confirm it", title
         )
-    if from_text != from_meta:
+    if from_text != {from_meta}:
         return DetailAvailability(
             "Unknown", evidence, "detail page availability fields disagree", title
         )

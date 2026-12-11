@@ -16,7 +16,11 @@ from scrapingstore.quality.gates import evaluate_quality_gate
 from scrapingstore.quality.smells import detect_smells
 from scrapingstore.sources.oxylabs import OxylabsAdapter
 from scrapingstore.sources.results import PageResult, ScrapeRunResult
-from scrapingstore.transport.details import collect_detail_stock
+from scrapingstore.transport.details import (
+    HttpDetailFetcher,
+    collect_detail_stock,
+    detail_page_count,
+)
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "oxylabs_sandbox"
 LISTING = "https://sandbox.oxylabs.io/products"
@@ -395,6 +399,118 @@ def test_detail_progress_includes_skipped_products():
         on_detail=lambda d, r: seen.append(d.status),
     )
     assert seen == ["success", "skipped"]
+
+
+# --- Second review of #11 ---
+
+
+def _detail_page(availability_html: str, title: str = "X") -> bytes:
+    return (
+        '<meta property="og:availability" content="InStock">'
+        f'<div class="product-info-wrapper"><h2 class="title">{title}</h2>'
+        f"{availability_html}</div>"
+    ).encode()
+
+
+def test_hidden_availability_text_does_not_confirm_the_metadata():
+    hidden = [
+        '<p class="availability" hidden>In Stock</p>',
+        '<p class="availability" aria-hidden="true">In Stock</p>',
+        '<p class="availability" style="color: red; display: none">In Stock</p>',
+        '<p class="availability" style="visibility:hidden !important">In Stock</p>',
+        '<div hidden><p class="availability">In Stock</p></div>',
+        '<template><p class="availability">In Stock</p></template>',
+        '<noscript><p class="availability">In Stock</p></noscript>',
+    ]
+    for markup in hidden:
+        facts = OxylabsAdapter().parse_detail_availability(_detail_page(markup))
+        assert facts.availability == "Unknown", markup
+        assert facts.reason == "detail page shows no availability text to confirm it", markup
+
+    shown = OxylabsAdapter().parse_detail_availability(
+        _detail_page('<p class="availability" style="display:block">In Stock</p>')
+    )
+    assert shown.availability == "In Stock"
+
+
+def test_every_visible_availability_text_must_agree():
+    facts = OxylabsAdapter().parse_detail_availability(
+        _detail_page('<p class="availability">In Stock</p><p class="availability">Out of Stock</p>')
+    )
+    assert facts.availability == "Unknown"
+    assert facts.reason == "detail page availability fields disagree"
+    assert facts.raw == "og:availability=InStock; text=In Stock; Out of Stock"
+
+
+def test_a_hidden_title_does_not_identify_the_product():
+    facts = OxylabsAdapter().parse_detail_availability(
+        b'<meta property="og:availability" content="InStock">'
+        b'<div class="product-info-wrapper"><h2 class="title" hidden>Decoy</h2>'
+        b'<h2 class="title">Real</h2><p class="availability">In Stock</p></div>'
+    )
+    assert facts.title == "Real"
+
+
+class FakeClock:
+    """A monotonic clock whose sleep() overshoots, like a loaded machine."""
+
+    def __init__(self, oversleep: float) -> None:
+        self.now = 0.0
+        self.oversleep = oversleep
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds + self.oversleep
+
+
+def test_no_request_starts_after_the_deadline_even_if_the_wait_overshoots(monkeypatch):
+    clock = FakeClock(oversleep=0.2)
+    monkeypatch.setattr("scrapingstore.transport.details.time", clock)
+    session = ScriptedSession()
+    fetch = HttpDetailFetcher(session, delay=0.5, deadline=0.6)  # next request at 0.5
+    outcome = fetch("https://sandbox.oxylabs.io/products/1")
+    assert clock.now == 0.7  # the wait ended past the deadline
+    assert session.calls == []
+    assert outcome.reason == "run deadline exceeded before the detail page was fetched"
+
+
+def test_a_conflicting_duplicate_card_does_not_rewrite_the_detail_record():
+    run = few_products(2)
+    original = run.pages[0].products[0]
+    impostor = Product(**original.model_dump())
+    impostor.name = "Some Other Game"
+    run.pages[0].products[1] = impostor
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=ScriptedSession())  # type: ignore[arg-type]
+    first, second = run.products
+    assert first.availability in ("In Stock", "Out of Stock")
+    assert second.availability == "Unknown"
+    assert second.availability_reason == (
+        f"detail page is titled {original.name!r}, not 'Some Other Game'"
+    )
+    assert len(run.detail_pages) == 1
+    assert run.detail_pages[0].availability == first.availability
+    assert run.manifest()["detail_pages"]["pages"][0]["availability"] == first.availability
+
+
+def test_progress_total_matches_the_detail_events():
+    run = few_products(5)
+    products = run.pages[0].products
+    products[1] = Product(**products[0].model_dump())  # identical card, same URL
+    products[2].product_url = "https://elsewhere.example/game"
+    products[3] = Product(**products[2].model_dump())  # same off-host URL again
+    products[4].product_url = None
+    events: List[str] = []
+    collect_detail_stock(
+        run,
+        OxylabsAdapter(),
+        delay=0,
+        session=ScriptedSession(),  # type: ignore[arg-type]
+        on_detail=lambda d, r: events.append(d.status),
+    )
+    assert events == ["success", "skipped", "skipped"]
+    assert detail_page_count(run) == len(events) == len(run.detail_pages)
 
 
 def test_unarchived_detail_pages_have_a_checksum_but_no_archive_reference():
