@@ -2,6 +2,8 @@
 Shared test fixtures for ScrapingStore test suite.
 """
 
+from pathlib import Path
+
 import pytest
 
 from database import DatabaseManager
@@ -28,6 +30,22 @@ SAMPLE_HTML = """
     </body>
 </html>
 """
+
+REPO_RUNS_DIR = Path(__file__).resolve().parents[1] / "data" / "runs"
+
+
+def _run_files() -> set[str]:
+    return {p.name for p in REPO_RUNS_DIR.iterdir()} if REPO_RUNS_DIR.is_dir() else set()
+
+
+@pytest.fixture(autouse=True)
+def _keep_repo_data_runs_untouched():
+    """Fail the test that writes run manifests into the checkout's data/runs."""
+    before = _run_files()
+    yield
+    added = sorted(_run_files() - before)
+    assert not added, f"test wrote {len(added)} file(s) into {REPO_RUNS_DIR}: {added}"
+
 
 EMPTY_HTML = '<html><body><p data-empty="true">No products</p></body></html>'
 

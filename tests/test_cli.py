@@ -13,6 +13,35 @@ from scrapingstore.sources.results import PageResult, ScrapeRunResult
 runner = CliRunner()
 
 
+@pytest.fixture(autouse=True)
+def isolated_workspace(tmp_path, monkeypatch):
+    """Point the CLI's data and docs folders at tmp_path, never at the checkout."""
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    for name in ("DATA_DIR", "DOCS_DIR", "DB_URL", "DB_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    return tmp_path
+
+
+def test_scrape_writes_its_run_manifest_under_the_workspace(isolated_workspace):
+    settings = get_settings()
+    assert settings.data_dir == isolated_workspace / "data"
+    with (
+        patch("scrapingstore.cli.app.DatabaseManager") as db_cls,
+        patch("scrapingstore.cli.app.AutoScraper") as auto,
+    ):
+        db_cls.return_value.list_runs.return_value = []
+        run = ScrapeRunResult(
+            settings.base_url,
+            1,
+            "static",
+            pages=[PageResult(1, settings.base_url, status="empty", source_end=True)],
+        ).finish("source_end")
+        auto.return_value.scrape.return_value = run
+        result = runner.invoke(app, ["scrape", "--pages", "1", "--no-dashboard", "--no-export"])
+    assert result.exit_code == 0, result.output
+    assert (isolated_workspace / "data" / "runs" / f"{run.run_id}.json").is_file()
+
+
 def test_no_args_shows_help():
     """Running the CLI without a command should not start a scrape."""
     result = runner.invoke(app, [])
