@@ -357,6 +357,22 @@ def test_retry_after_on_the_last_attempt_delays_the_next_request():
     assert session.calls[1]["at"] - session.calls[0]["at"] >= 0.3
 
 
+def test_reparse_of_a_partial_listing_reads_no_stock_it_never_looked_up(db_manager):
+    run = few_products(2)  # 2 of the archived page's 32 products had their page read
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=ScriptedSession())  # type: ignore[arg-type]
+    _save(db_manager, run)
+    replay = _replayed(db_manager, run)
+    assert replay["manifest"]["status"] == "partial"
+    others = [
+        p for k, p in replay["products"].items() if k not in {q.source_key for q in run.products}
+    ]
+    assert len(others) == 30
+    assert {p.availability for p in others} == {"Unknown"}
+    assert {p.availability_reason for p in others} == {
+        "the original run did not read this product's detail page"
+    }
+
+
 def test_duplicate_cards_share_one_lookup():
     run = few_products(2)
     original = run.pages[0].products[0]
@@ -418,7 +434,7 @@ def _replayed(db, run: ScrapeRunResult) -> Dict[str, Any]:
 
 
 def test_reparse_keeps_a_recorded_detail_failure(db_manager):
-    run = few_products(3)
+    run = listing_run()  # the whole archived page, so replay sees the same 32 products
     broken = run.products[1].product_url
     collect_detail_stock(
         run,
@@ -431,18 +447,24 @@ def test_reparse_keeps_a_recorded_detail_failure(db_manager):
     replay = _replayed(db_manager, run)
     assert replay["result"]["parser_diff"]["availability_changed"] == 0
     assert replay["manifest"]["status"] == "partial"
+    assert replay["manifest"]["errors"] == run.errors
+    assert run.errors == ["detail_pages: 1 of 32 product pages failed; their stock is Unknown"]
     product = replay["products"][run.products[1].source_key]
     assert product.availability == "Unknown"
     assert product.availability_reason == "detail page fetch failed: HTTP 404"
 
 
 def test_reparse_reports_a_detail_page_missing_from_the_archive(db_manager):
-    run = few_products(2)
+    run = listing_run()
     collect_detail_stock(run, OxylabsAdapter(), delay=0, session=ScriptedSession())  # type: ignore[arg-type]
+    assert run.status == "complete"
     run.detail_pages[0].archived = False  # read but not kept, like --no-archive-html
     _save(db_manager, run)
     replay = _replayed(db_manager, run)
     assert replay["manifest"]["status"] == "partial"
+    assert replay["manifest"]["errors"] == [
+        "detail_pages: 1 of 32 product pages failed; their stock is Unknown"
+    ]
     product = replay["products"][run.products[0].source_key]
     assert product.availability == "Unknown"
     assert product.availability_reason == "archived detail page missing"
