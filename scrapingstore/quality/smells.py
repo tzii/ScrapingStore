@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
 from scrapingstore.ledger.models import Product
-from scrapingstore.sources.base import PURCHASE_BUTTON_TEXT
+from scrapingstore.sources.base import PURCHASE_PHRASE, availability_signal
 
 
 @dataclass(frozen=True)
@@ -121,10 +121,14 @@ def detect_smells(
         for r in rows
         if str(r.get("availability") or "").strip().casefold() in ("in stock", "out of stock")
     ]
+    # Button-derived: the raw evidence names a purchase control ("Add to Basket", possibly
+    # joined with other control text such as "View details") and, read today, states no
+    # stock of its own. "Currently unavailable. Add to basket" is explicit, so it is not.
     from_buttons = [
         r
         for r in known_stock
-        if PURCHASE_BUTTON_TEXT.fullmatch(" ".join(str(r.get("availability_raw") or "").split()))
+        if PURCHASE_PHRASE.search(str(r.get("availability_raw") or ""))
+        and availability_signal(str(r.get("availability_raw") or ""))[0] == "Unknown"
     ]
     if known_stock and len(from_buttons) / len(known_stock) > 0.5:
         share = len(from_buttons) / len(known_stock)

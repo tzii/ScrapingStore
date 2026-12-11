@@ -52,6 +52,17 @@ def test_smells_flag_stock_read_from_button_text():
     assert "'Add to Basket'" in smell.detail
 
 
+def test_smells_flag_button_text_joined_with_other_controls():
+    rows = v30_listing_rows(10)
+    for row in rows:
+        row.availability_raw = "Add to Basket View details"
+    assert "stock_from_button_text" in codes(rows)
+    for row in rows:
+        row.availability_raw = "Currently unavailable. Add to basket"
+        row.availability = "Out of Stock"
+    assert "stock_from_button_text" not in codes(rows)
+
+
 def test_smells_need_most_stock_values_to_come_from_buttons():
     rows = v30_listing_rows(10)
     for row in rows[:5]:
@@ -121,7 +132,50 @@ def test_gate_baseline_ignores_runs_from_another_parser_version():
         row.availability, row.availability_raw = "Unknown", None
     assert evaluate_quality_gate(now, prior_runs=prior)["status"] == "degraded"
     gate = evaluate_quality_gate(now, prior_runs=prior, parser_version="3.1")
-    assert gate["status"] == "ok" and gate["baseline"] is None
+    assert gate["status"] == "ok"
+    assert gate["baseline"]["known_availability_rate"] is None
+    # Price and identity history still count across parser versions.
+    assert gate["baseline"]["known_price_rate"] == 1.0
+
+
+def _prior_run(parser: str, stock_source: Optional[str], **metrics: float) -> Dict[str, Any]:
+    base = {
+        "count": 64.0,
+        "known_price_rate": 1.0,
+        "known_availability_rate": 1.0,
+        "real_image_rate": 0.0,
+        "strong_identity_rate": 1.0,
+    }
+    return {
+        "status": "complete",
+        "parser_version": parser,
+        "configuration": {"stock_source": stock_source} if stock_source else {},
+        "quality_gate": {"metrics": {**base, **metrics}},
+    }
+
+
+def test_gate_compares_stock_only_with_runs_that_read_stock_the_same_way():
+    prior = [_prior_run("3.1", "detail_pages")]
+    listing_only = v30_listing_rows()
+    for row in listing_only:
+        row.availability, row.availability_raw = "Unknown", None
+    gate = evaluate_quality_gate(
+        listing_only, prior_runs=prior, parser_version="3.1", stock_source="listing"
+    )
+    assert gate["status"] == "ok", gate["reasons"]
+    gate = evaluate_quality_gate(
+        listing_only, prior_runs=prior, parser_version="3.1", stock_source="detail_pages"
+    )
+    assert any(r.startswith("availability_selector_drift") for r in gate["reasons"])
+
+
+def test_gate_still_catches_price_drift_after_a_parser_upgrade():
+    prior = [_prior_run("3.0", None)]
+    now = v30_listing_rows(10)
+    for row in now[:4]:
+        row.price = None
+    gate = evaluate_quality_gate(now, prior_runs=prior, parser_version="3.1")
+    assert any(r.startswith("price_selector_drift") for r in gate["reasons"])
 
 
 class FakeSession:
@@ -131,7 +185,7 @@ class FakeSession:
         self.swap = swap or {}
         self.starts: List[float] = []
 
-    def get(self, url: str, timeout: float) -> Any:
+    def get(self, url: str, timeout: float, **kwargs: Any) -> Any:
         self.starts.append(time.monotonic())
         product_id = self.swap.get(url.rsplit("/", 1)[-1], url.rsplit("/", 1)[-1])
         response = type("Response", (), {})()
@@ -189,3 +243,250 @@ def test_stock_from_details_is_refused_for_sources_without_detail_parser():
     result = CliRunner().invoke(app, ["scrape", "--source", "mock", "--stock-from-details"])
     assert result.exit_code == 2
     assert "detail-page parser" in result.output
+
+
+# --- Review of #11: the detail lookup and its replay must agree on the same evidence ---
+
+
+class ScriptedSession:
+    """Answers each URL from a script: a status, an exception, or a delay before replying."""
+
+    def __init__(self, script: Optional[Dict[str, Any]] = None, *, sleep: float = 0.0):
+        self.headers: Dict[str, str] = {}
+        self.script = script or {}
+        self.sleep = sleep
+        self.calls: List[Dict[str, Any]] = []
+
+    def close(self) -> None:
+        pass
+
+    def get(self, url: str, timeout: float, **kwargs: Any) -> Any:
+        self.calls.append({"url": url, "at": time.monotonic(), "timeout": timeout, **kwargs})
+        if self.sleep:
+            time.sleep(self.sleep)
+        action = self.script.get(url, 200)
+        if isinstance(action, BaseException):
+            raise action
+        status, headers = action if isinstance(action, tuple) else (action, {})
+        response = type("Response", (), {})()
+        response.status_code = status
+        product_id = url.rsplit("/", 1)[-1]
+        response.content = (FIXTURES / "products" / f"{product_id}.html").read_bytes()
+        response.headers = headers
+        return response
+
+
+def few_products(count: int) -> ScrapeRunResult:
+    run = listing_run()
+    run.pages[0].products = run.pages[0].products[:count]
+    return run
+
+
+def test_detail_redirects_are_not_followed():
+    run = few_products(1)
+    url = run.products[0].product_url
+    session = ScriptedSession({url: (301, {"Location": "https://elsewhere.example/x"})})
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=session)  # type: ignore[arg-type]
+    assert session.calls[0]["allow_redirects"] is False
+    assert run.products[0].availability == "Unknown"
+    assert "redirect to https://elsewhere.example/x not followed" in str(
+        run.products[0].availability_reason
+    )
+    assert run.status == "partial"
+
+
+def test_metadata_alone_does_not_set_stock():
+    class MetaOnly(ScriptedSession):
+        def get(self, url: str, timeout: float, **kwargs: Any) -> Any:
+            response = super().get(url, timeout, **kwargs)
+            response.content = b'<html><meta property="og:availability" content="InStock"></html>'
+            return response
+
+    run = few_products(1)
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=MetaOnly())  # type: ignore[arg-type]
+    assert run.products[0].availability == "Unknown"
+    assert run.products[0].availability_reason == "detail page has no product title to match"
+
+    unconfirmed = OxylabsAdapter().parse_detail_availability(
+        b'<meta property="og:availability" content="InStock">'
+        b'<div class="product-info-wrapper"><h2 class="title">X</h2></div>'
+    )
+    assert unconfirmed.availability == "Unknown"
+    assert unconfirmed.reason == "detail page shows no availability text to confirm it"
+
+
+def test_a_response_that_arrives_after_the_deadline_is_not_used():
+    run = few_products(2)
+    session = ScriptedSession(sleep=0.15)
+    collect_detail_stock(
+        run,
+        OxylabsAdapter(),
+        delay=0,
+        deadline=time.monotonic() + 0.05,
+        session=session,  # type: ignore[arg-type]
+    )
+    assert session.calls[0]["timeout"] <= 0.05
+    assert len(session.calls) == 1
+    first, second = run.products
+    assert first.availability == second.availability == "Unknown"
+    assert first.availability_reason == "run deadline exceeded while the detail page was fetched"
+    assert second.availability_reason == "run deadline exceeded before the detail page was fetched"
+    assert run.status == "partial"
+
+
+def test_a_broken_body_fails_one_product_and_the_rest_continue(monkeypatch):
+    import requests
+
+    monkeypatch.setattr("scrapingstore.transport.details.retry_delay", lambda *a, **k: 0.0)
+    run = few_products(2)
+    first_url = run.products[0].product_url
+    session = ScriptedSession({first_url: requests.exceptions.ChunkedEncodingError("cut off")})
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, max_attempts=2, session=session)  # type: ignore[arg-type]
+    assert [c["url"] for c in session.calls] == [first_url, first_url, run.products[1].product_url]
+    assert run.products[0].availability == "Unknown"
+    assert "ChunkedEncodingError" in run.detail_pages[0].errors[0]
+    assert run.products[1].availability in ("In Stock", "Out of Stock")
+
+
+def test_retry_after_on_the_last_attempt_delays_the_next_request():
+    run = few_products(2)
+    first_url = run.products[0].product_url
+    session = ScriptedSession({first_url: (429, {"Retry-After": "0.3"})})
+    collect_detail_stock(run, OxylabsAdapter(), delay=0.01, max_attempts=1, session=session)  # type: ignore[arg-type]
+    assert len(session.calls) == 2
+    assert session.calls[1]["at"] - session.calls[0]["at"] >= 0.3
+
+
+def test_duplicate_cards_share_one_lookup():
+    run = few_products(2)
+    original = run.pages[0].products[0]
+    run.pages[0].products[1] = Product(**original.model_dump())
+    session = ScriptedSession()
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=session)  # type: ignore[arg-type]
+    assert len(session.calls) == 1 and len(run.detail_pages) == 1
+    assert run.products[0].availability == run.products[1].availability != "Unknown"
+
+
+def test_detail_progress_includes_skipped_products():
+    run = few_products(2)
+    run.pages[0].products[1].product_url = "https://elsewhere.example/game"
+    seen: List[str] = []
+    collect_detail_stock(
+        run,
+        OxylabsAdapter(),
+        delay=0,
+        session=ScriptedSession(),  # type: ignore[arg-type]
+        on_detail=lambda d, r: seen.append(d.status),
+    )
+    assert seen == ["success", "skipped"]
+
+
+def test_unarchived_detail_pages_have_a_checksum_but_no_archive_reference():
+    run = few_products(1)
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=ScriptedSession())  # type: ignore[arg-type]
+    detail = run.detail_pages[0]
+    detail.archived = False
+    entry = run.manifest()["detail_pages"]["pages"][0]
+    assert entry["content_sha256"] and entry["raw_blob_sha256"] is None
+    assert run.raw_detail_pages == []
+
+
+def _save(db, run: ScrapeRunResult) -> None:
+    from scrapingstore.sources.results import clean_products
+
+    products = clean_products(run.products, warnings=run.errors)
+    for product in products:
+        product.last_run_id = run.run_id
+    run.accepted_products = len(products)
+    db.save_collection(
+        products,
+        {**run.manifest(), "history_version": HISTORY_VERSION},
+        raw_pages=run.raw_pages,
+        extra_blobs=run.raw_detail_pages,
+    )
+
+
+def _replayed(db, run: ScrapeRunResult) -> Dict[str, Any]:
+    from scrapingstore.transport.archive import reparse_run
+
+    result = reparse_run(db, run.run_id, apply=True)
+    return {
+        "result": result,
+        "manifest": db.get_run(result["new_run_id"]),
+        "products": {p.source_key: p for p in db.get_run_products(result["new_run_id"])},
+    }
+
+
+def test_reparse_keeps_a_recorded_detail_failure(db_manager):
+    run = few_products(3)
+    broken = run.products[1].product_url
+    collect_detail_stock(
+        run,
+        OxylabsAdapter(),
+        delay=0,
+        session=ScriptedSession({broken: 404}),  # type: ignore[arg-type]
+    )
+    assert run.status == "partial"
+    _save(db_manager, run)
+    replay = _replayed(db_manager, run)
+    assert replay["result"]["parser_diff"]["availability_changed"] == 0
+    assert replay["manifest"]["status"] == "partial"
+    product = replay["products"][run.products[1].source_key]
+    assert product.availability == "Unknown"
+    assert product.availability_reason == "detail page fetch failed: HTTP 404"
+
+
+def test_reparse_reports_a_detail_page_missing_from_the_archive(db_manager):
+    run = few_products(2)
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=ScriptedSession())  # type: ignore[arg-type]
+    run.detail_pages[0].archived = False  # read but not kept, like --no-archive-html
+    _save(db_manager, run)
+    replay = _replayed(db_manager, run)
+    assert replay["manifest"]["status"] == "partial"
+    product = replay["products"][run.products[0].source_key]
+    assert product.availability == "Unknown"
+    assert product.availability_reason == "archived detail page missing"
+    other = replay["products"][run.products[1].source_key]
+    assert other.availability == run.products[1].availability
+
+
+def test_scrape_streams_detail_progress_as_ndjson(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    for name in ("DATA_DIR", "DOCS_DIR", "DB_URL", "DB_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("scrapingstore.transport.details.requests.Session", ScriptedSession)
+    listing = few_products(2)
+
+    class ListingOnly:
+        timeout, max_attempts, last_run = 5.0, 1, listing
+
+        def scrape(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
+            return listing
+
+        def close(self) -> None:
+            pass
+
+    scraper = ListingOnly()
+    with patch("scrapingstore.cli.app.StaticScraper", return_value=scraper):
+        result = CliRunner().invoke(
+            app,
+            ["scrape", "--type", "static", "--pages", "1", "--delay", "0", "--stock-from-details"]
+            + ["--json-progress", "--no-dashboard", "--no-export"],
+        )
+    assert result.exit_code == 0, result.output
+    events = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
+    details = [e for e in events if e["event"] == "detail"]
+    assert [e["status"] for e in details] == ["success", "success"]
+    assert all(e["availability"] in ("In Stock", "Out of Stock") for e in details)
+
+
+def test_primary_category_is_the_first_normalized_tag():
+    product = Product(
+        name="X", source_url=LISTING, category="Action", categories=["  Action   Adventure ", "X"]
+    )
+    assert product.categories == ["Action Adventure", "X"]
+    assert product.category == "Action Adventure"
+    legacy = Product(name="X", source_url=LISTING, category="Action")
+    assert legacy.category == "Action" and legacy.categories is None

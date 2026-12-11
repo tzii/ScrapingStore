@@ -212,7 +212,7 @@ def parse_detail_availability(content: Union[str, bytes]) -> DetailAvailability:
 
     The page states it twice: machine-readable in <meta property="og:availability"
     content="InStock|OutOfStock"> and as visible text in <p class="availability">. Both
-    must agree; anything else is Unknown with the reason recorded.
+    must be present and agree; anything else is Unknown with the reason recorded.
     """
     raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
     soup = BeautifulSoup(raw_bytes.decode("utf-8", errors="replace"), "html.parser")
@@ -237,7 +237,11 @@ def parse_detail_availability(content: Union[str, bytes]) -> DetailAvailability:
         return DetailAvailability(
             "Unknown", evidence or None, "detail page has no og:availability", title
         )
-    if visible_raw and from_text != from_meta:
+    if not visible_raw:
+        return DetailAvailability(
+            "Unknown", evidence, "detail page shows no availability text to confirm it", title
+        )
+    if from_text != from_meta:
         return DetailAvailability(
             "Unknown", evidence, "detail page availability fields disagree", title
         )

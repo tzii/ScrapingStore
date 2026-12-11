@@ -9,13 +9,14 @@ All notable changes to this project will be documented in this file.
 - **Categories are kept as a list.** 3.0 joined a card's tags into one string (`Action Platformer 3D`), matching 0 of 64 products. Products and observations now store every tag in `categories` (a JSON column, added to existing databases automatically); `category` is the first tag.
 
 ### Added
-- `scrape --stock-from-details` reads stock from each product's detail page (`og:availability`, checked against the visible text), one request per product spaced by `--delay`. The pages are archived, so `reparse` reads stock from them again; failed pages leave stock `Unknown` and mark the run partial.
+- `scrape --stock-from-details` reads stock from each product's detail page, one request per product URL spaced by `--delay`. Stock is set only when the page's title names the product and its `og:availability` agrees with the visible text. Redirects are not followed, a 429/5xx cooldown also delays the next product, and a response after `--run-timeout` is not used. The pages are archived, and `reparse` applies the same rules to what the run recorded: a failed or unarchived page stays `Unknown` and keeps the run partial. `--json-progress` streams a `detail` event per page.
 - `smells` warns when most stock values came from purchase-button text (`stock_from_button_text`), which flags runs saved by 3.0.
 - `reparse` reports stock and category differences.
 - Ground-truth fixtures for sandbox listing pages 1-2 and all 64 detail pages, with a test that compares every parsed field (`tests/test_sandbox_ground_truth.py`).
 
 ### Changed
-- Parser version 3.1. Quality-gate baselines only use earlier runs from the same parser version, so the stock change above is not reported as selector drift.
+- Parser version 3.1. The quality gate compares stock coverage only with earlier runs that read stock the same way (same parser version and stock source), so the stock change above is not reported as selector drift; price, image and identity coverage still use every earlier complete run.
+- `smells` also flags stock taken from purchase text joined with other controls (`Add to Basket View details`).
 
 ## [3.0.0] - 2026-11-25
 

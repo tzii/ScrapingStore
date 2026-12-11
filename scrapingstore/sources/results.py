@@ -69,15 +69,24 @@ class DetailPageResult:
     availability: Optional[str] = None
     errors: List[str] = field(default_factory=list)
     raw_html: Optional[bytes] = field(default=None, repr=False)
-    raw_blob_sha256: Optional[str] = None
+    content_sha256: Optional[str] = None
+    # False when the run was saved with --no-archive-html: the page was read, not kept.
+    archived: bool = True
+    # Stock reason for a page that was not obtained, when it is not just the fetch errors.
+    failure_reason: Optional[str] = None
 
     def set_raw_html(self, content: bytes) -> None:
         self.raw_html = content
         self.bytes_received = len(content)
-        self.raw_blob_sha256 = hashlib.sha256(content).hexdigest()
+        self.content_sha256 = hashlib.sha256(content).hexdigest()
+
+    @property
+    def raw_blob_sha256(self) -> Optional[str]:
+        """The archive reference: set only when the page's HTML is kept in the ledger."""
+        return self.content_sha256 if self.archived else None
 
     def manifest(self) -> Dict[str, Any]:
-        return {
+        payload: Dict[str, Any] = {
             "source_key": self.source_key,
             "url": self.url,
             "status": self.status,
@@ -86,9 +95,13 @@ class DetailPageResult:
             "elapsed_ms": round(self.elapsed_ms, 2) if self.elapsed_ms is not None else None,
             "bytes_received": self.bytes_received,
             "availability": self.availability,
+            "content_sha256": self.content_sha256,
             "raw_blob_sha256": self.raw_blob_sha256,
             "errors": self.errors,
         }
+        if self.failure_reason:
+            payload["failure_reason"] = self.failure_reason
+        return payload
 
 
 @dataclass
@@ -133,7 +146,7 @@ class ScrapeRunResult:
 
     @property
     def raw_detail_pages(self) -> List[bytes]:
-        return [d.raw_html for d in self.detail_pages if d.raw_html is not None]
+        return [d.raw_html for d in self.detail_pages if d.raw_html is not None and d.archived]
 
     @property
     def status(self) -> str:
