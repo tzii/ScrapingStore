@@ -70,56 +70,83 @@ def observed_categories(row: dict[str, Any]) -> list[str] | None:
     return [str(category)] if category else None
 
 
+def _field_matches(field: str, row: dict[str, Any], truth: dict[str, Any]) -> tuple[str, Any]:
+    """Bucket one observed field: correct, wrong or unknown (stock or categories not stated)."""
+    if field == "id":
+        got: Any = row.get("product_url")
+        return ("correct" if got == truth["url"] else "wrong"), got
+    if field == "categories":
+        got = observed_categories(row)
+        if got is None:
+            return "unknown", got
+        return ("correct" if set(got) == set(truth["categories"]) else "wrong"), got
+    if field == "availability":
+        got = row.get("availability")
+        if got not in STOCK:
+            return "unknown", got
+        return ("correct" if got == truth["availability"] else "wrong"), got
+    got = row.get(field)
+    return ("correct" if got == truth[field] else "wrong"), got
+
+
 def score(expected: list[dict[str, Any]], rows: list[dict[str, Any]]) -> dict[str, Any]:
-    by_id = {str(r.get("source_id")): r for r in rows if r.get("source_id")}
+    """Match rows to the ground truth by product id and bucket every field.
+
+    Nothing is hidden by the matching: rows without an id, ids saved more than once and ids
+    outside the ground truth are reported, and a product saved more than once counts as
+    correct only if every one of its rows is.
+    """
+    by_id: dict[str, list[dict[str, Any]]] = {}
+    unkeyed = 0
+    for row in rows:
+        key = row.get("source_id")
+        if key:
+            by_id.setdefault(str(key), []).append(row)
+        else:
+            unkeyed += 1
     result: dict[str, Any] = {
         field: {"correct": 0, "wrong": 0, "unknown": 0, "missing": 0} for field in FIELDS
     }
     page_one_stock = {"correct": 0, "wrong": 0, "unknown": 0, "missing": 0}
     mismatches: list[str] = []
+    rank = {"correct": 0, "unknown": 1, "wrong": 2}
     for truth in expected:
-        row = by_id.get(truth["id"])
+        matched = by_id.get(truth["id"], [])
         for field in FIELDS:
-            bucket = result[field]
-            if row is None:
-                bucket["missing"] += 1
-                continue
-            if field == "id":
-                ok = row.get("product_url") == truth["url"]
-                got: Any = row.get("product_url")
-                want: Any = truth["url"]
-            elif field == "categories":
-                got = observed_categories(row)
-                want = truth["categories"]
-                if got is None:
-                    bucket["unknown"] += 1
-                    continue
-                ok = set(got) == set(want)
-            elif field == "availability":
-                got = row.get("availability")
-                want = truth["availability"]
-                if got not in STOCK:
-                    bucket["unknown"] += 1
-                    if truth["page"] == 1:
-                        page_one_stock["unknown"] += 1
-                    continue
-                ok = got == want
-                if truth["page"] == 1:
-                    page_one_stock["correct" if ok else "wrong"] += 1
+            if not matched:
+                outcome = "missing"
             else:
-                got, want = row.get(field), truth[field]
-                ok = got == want
-            bucket["correct" if ok else "wrong"] += 1
-            if not ok:
-                mismatches.append(f"id {truth['id']} {field}: got {got!r}, expected {want!r}")
-    extra = sorted(set(by_id) - {t["id"] for t in expected})
+                outcomes = [_field_matches(field, row, truth) for row in matched]
+                outcome = max((o for o, _ in outcomes), key=rank.__getitem__)
+                if outcome == "wrong":
+                    got = [g for o, g in outcomes if o == "wrong"][0]
+                    want = truth["url"] if field == "id" else truth[field]
+                    mismatches.append(f"id {truth['id']} {field}: got {got!r}, expected {want!r}")
+            result[field][outcome] += 1
+            if field == "availability" and truth["page"] == 1:
+                page_one_stock[outcome] += 1
+    expected_ids = {t["id"] for t in expected}
     return {
         "fields": result,
         "page_one_stock": page_one_stock,
+        "page_one_total": sum(t["page"] == 1 for t in expected),
         "mismatches": mismatches,
-        "unexpected_ids": extra,
+        "unexpected_ids": sorted(set(by_id) - expected_ids),
+        "duplicate_ids": {k: len(v) for k, v in sorted(by_id.items()) if len(v) > 1},
+        "unkeyed_rows": unkeyed,
         "rows": len(rows),
     }
+
+
+def exact(report: dict[str, Any], total: int, fields: tuple[str, ...] = FIELDS) -> bool:
+    """True when every listed field is correct for every product and no row is unaccounted."""
+    return (
+        all(report["fields"][f]["correct"] == total for f in fields)
+        and not report["unexpected_ids"]
+        and not report["duplicate_ids"]
+        and not report["unkeyed_rows"]
+        and report["rows"] == total
+    )
 
 
 def score_archive(expected: list[dict[str, Any]], archive_csv: Path) -> dict[str, int]:
@@ -161,11 +188,15 @@ def render(manifest: dict[str, Any], report: dict[str, Any], total: int) -> str:
             f"| {b['unknown']} | {b['missing']} |"
         )
     p1 = report["page_one_stock"]
-    page_one_total = sum(p1.values())
     lines.append(
-        f"| stock, page 1 only | {p1['correct']}/{page_one_total} | {p1['wrong']} "
+        f"| stock, page 1 only | {p1['correct']}/{report['page_one_total']} | {p1['wrong']} "
         f"| {p1['unknown']} | {p1['missing']} |"
     )
+    if report["duplicate_ids"]:
+        dupes = ", ".join(f"{k} ×{n}" for k, n in report["duplicate_ids"].items())
+        lines.append(f"\nIds saved more than once: {dupes}")
+    if report["unkeyed_rows"]:
+        lines.append(f"\nRows without a product id: {report['unkeyed_rows']}")
     return "\n".join(lines)
 
 
@@ -177,6 +208,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--archive", type=Path, default=None)
     parser.add_argument("--json", action="store_true", help="print the raw report as JSON")
     parser.add_argument("--show", type=int, default=5, help="mismatches to list")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit 1 unless every field of every product is correct and no row is unaccounted",
+    )
     args = parser.parse_args(argv)
 
     expected = json.loads(args.expected.read_text(encoding="utf-8"))["products"]
@@ -186,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
         report["archive"] = score_archive(expected, args.archive)
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
-        return 0
+        return 1 if args.strict and not exact(report, len(expected)) else 0
     print(render(manifest, report, len(expected)))
     if args.archive:
         a = report["archive"]
@@ -201,6 +237,9 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(f"- {m}" for m in shown))
     if report["unexpected_ids"]:
         print(f"\nRows not in the ground truth: {', '.join(report['unexpected_ids'])}")
+    if args.strict and not exact(report, len(expected)):
+        print("\nNot an exact match with the ground truth.")
+        return 1
     return 0
 
 

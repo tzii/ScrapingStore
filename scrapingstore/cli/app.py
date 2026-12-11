@@ -33,7 +33,12 @@ from scrapingstore.sources.base import SourceAdapter
 from scrapingstore.sources.mock_market import MockMarket
 from scrapingstore.sources.oxylabs import OxylabsAdapter
 from scrapingstore.sources.recipe import JsonLdAdapter, RecipeAdapter
-from scrapingstore.sources.results import PageResult, ScrapeRunResult, clean_products
+from scrapingstore.sources.results import (
+    DetailPageResult,
+    PageResult,
+    ScrapeRunResult,
+    clean_products,
+)
 from scrapingstore.transport.archive import reparse_run
 from scrapingstore.transport.browser import BrowserScraper
 from scrapingstore.transport.collector import AutoScraper, BaseScraper
@@ -145,10 +150,18 @@ def _persist_collection(
 
     # Quality gate check against prior complete runs
     prior = db.list_runs(limit=10)
-    gate = evaluate_quality_gate(products, prior_runs=prior, parser_version=PARSER_VERSION)
+    gate = evaluate_quality_gate(
+        products,
+        prior_runs=prior,
+        parser_version=PARSER_VERSION,
+        stock_source=str(run.configuration.get("stock_source", "listing")),
+    )
     run.quality_gate = gate
     if not gate["passed"]:
         run.degraded_reasons.extend(gate["reasons"])
+
+    for detail in run.detail_pages:
+        detail.archived = archive_html
 
     persistence_error = None
     try:
@@ -349,6 +362,26 @@ def scrape(
                         detail_task = progress.add_task(
                             "Reading stock from product pages...", total=len(run.products)
                         )
+
+                        def on_detail(
+                            detail: DetailPageResult, active_run: ScrapeRunResult
+                        ) -> None:
+                            if json_progress:
+                                typer.echo(
+                                    json.dumps(
+                                        {
+                                            "event": "detail",
+                                            "run_id": active_run.short_id,
+                                            "url": detail.url,
+                                            "status": detail.status,
+                                            "availability": detail.availability,
+                                            "elapsed_ms": detail.elapsed_ms,
+                                        }
+                                    )
+                                )
+                            else:
+                                progress.update(detail_task, advance=1)
+
                         collect_detail_stock(
                             run,
                             adapter,
@@ -356,7 +389,7 @@ def scrape(
                             timeout=scraper.timeout,
                             max_attempts=scraper.max_attempts,
                             deadline=scraper_deadline,
-                            on_detail=lambda d, r: progress.update(detail_task, advance=1),
+                            on_detail=on_detail,
                         )
                         run.finished_at = utc_now()
             except KeyboardInterrupt:

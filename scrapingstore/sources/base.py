@@ -108,10 +108,9 @@ def parse_price(raw: Optional[str], *, allow_currencies: Tuple[str, ...] = ("EUR
     )
 
 
-PURCHASE_BUTTON_TEXT = re.compile(
-    r"^(?:\s*(?:add to (?:basket|cart|bag)|buy(?: it)? now|order now|purchase)\s*)+$",
-    re.IGNORECASE,
-)
+_PURCHASE_PHRASE = r"add to (?:basket|cart|bag)|buy(?: it)? now|order now|purchase"
+PURCHASE_BUTTON_TEXT = re.compile(rf"^(?:\s*(?:{_PURCHASE_PHRASE})\s*)+$", re.IGNORECASE)
+PURCHASE_PHRASE = re.compile(rf"\b(?:{_PURCHASE_PHRASE})\b", re.IGNORECASE)
 
 
 def availability_signal(text: str) -> Tuple[str, Optional[str]]:

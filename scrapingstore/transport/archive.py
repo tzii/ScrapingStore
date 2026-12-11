@@ -13,12 +13,15 @@ from scrapingstore.ledger.models import Product
 from scrapingstore.sources.base import SourceAdapter
 from scrapingstore.sources.oxylabs import OxylabsAdapter
 from scrapingstore.sources.results import (
-    DetailPageResult,
     PageResult,
     ScrapeRunResult,
     clean_products,
 )
-from scrapingstore.transport.details import apply_detail_availability, supports_detail_stock
+from scrapingstore.transport.details import (
+    FetchOutcome,
+    resolve_detail_stock,
+    supports_detail_stock,
+)
 
 
 class ArchiveTransport:
@@ -84,36 +87,52 @@ class ArchiveTransport:
         return replayed
 
     def _replay_detail_pages(self, manifest: Dict[str, Any], replayed: ScrapeRunResult) -> None:
-        """Re-read stock from the archived detail pages of a --stock-from-details run."""
+        """Re-read stock from the archived detail pages of a --stock-from-details run.
+
+        Uses the same policy as collection (`resolve_detail_stock`), fed with what the
+        original run recorded instead of the network: a recorded failure stays a failure, a
+        page whose HTML was not kept is reported as missing from the archive, and a product
+        the original run never looked up gets no stock.
+        """
         section = manifest.get("detail_pages")
         if not isinstance(section, dict):
             return
-        replayed.configuration["stock_source"] = "detail_pages"
-        products = {p.source_key: p for p in replayed.products}
+        recorded: Dict[str, Dict[str, Any]] = {}
         for entry in section.get("pages", []):
-            detail = DetailPageResult(
-                str(entry.get("source_key", "")),
-                str(entry.get("url", "")),
-                status=str(entry.get("status", "failed")),
+            url = str(entry.get("url") or "")
+            if url and url not in recorded and entry.get("status") != "skipped":
+                recorded[url] = entry
+        can_parse = supports_detail_stock(self.adapter)
+
+        def from_archive(url: str) -> FetchOutcome:
+            entry = recorded.get(url)
+            if entry is None:
+                return FetchOutcome(
+                    errors=["not_recorded: the original run has no detail page for this URL"],
+                    reason="the original run did not read this product's detail page",
+                )
+            outcome = FetchOutcome(
                 http_status=entry.get("http_status"),
-                attempts=int(entry.get("attempts", 0) or 0),
-                errors=list(entry.get("errors", [])),
+                attempts=int(entry.get("attempts") or 0),
+                elapsed_ms=0.0,
             )
-            replayed.detail_pages.append(detail)
-            product = products.get(detail.source_key)
+            if entry.get("status") != "success":
+                outcome.errors = [str(e) for e in entry.get("errors") or []] or ["no response"]
+                outcome.reason = entry.get("failure_reason")
+                return outcome
             sha = entry.get("raw_blob_sha256")
-            raw = self.db.get_raw_blob(sha) if sha else None
-            if product is None or detail.status != "success":
-                continue
-            if raw is None or not supports_detail_stock(self.adapter):
-                detail.status = "failed"
-                detail.errors = ["raw_blob_missing: detail page HTML was not archived"]
-                product.availability = "Unknown"
-                product.availability_reason = "archived detail page missing"
-                continue
-            detail.set_raw_html(raw)
-            detail.elapsed_ms = 0.0
-            apply_detail_availability(product, detail, raw, self.adapter)
+            raw = self.db.get_raw_blob(str(sha)) if sha else None
+            if raw is None:
+                outcome.errors = ["raw_blob_missing: detail page HTML was not archived"]
+                outcome.reason = "archived detail page missing"
+            elif not can_parse:
+                outcome.errors = [f"the {self.adapter.name} parser cannot read detail pages"]
+                outcome.reason = "no detail-page parser for this source"
+            else:
+                outcome.content = raw
+            return outcome
+
+        resolve_detail_stock(replayed, self.adapter, from_archive)
 
 
 def _category_tags(p: Product) -> List[str]:

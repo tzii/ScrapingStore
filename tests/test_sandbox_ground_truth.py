@@ -151,7 +151,7 @@ class FixtureSession:
         self.headers: Dict[str, str] = {}
         self.requested: List[str] = []
 
-    def get(self, url: str, timeout: float) -> Any:
+    def get(self, url: str, timeout: float, **kwargs: Any) -> Any:
         self.requested.append(url)
         product_id = url.rsplit("/", 1)[-1]
         response = type("Response", (), {})()

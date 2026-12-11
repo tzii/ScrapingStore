@@ -69,7 +69,7 @@ class Product(SQLModel, table=True):
             tags = [" ".join(str(tag).split()) for tag in self.categories]
             tags = list(dict.fromkeys(tag for tag in tags if tag))
             self.__dict__["categories"] = tags or None
-            if tags and not self.category:
+            if tags:
                 self.__dict__["category"] = tags[0]
 
         # Sync float price and integer minor units cleanly.
