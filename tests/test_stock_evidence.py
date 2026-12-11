@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import patch
 
+from bs4 import BeautifulSoup
 from typer.testing import CliRunner
 
 from scrapingstore.cli.app import app
@@ -14,7 +15,7 @@ from scrapingstore.ledger.database import HISTORY_VERSION
 from scrapingstore.ledger.models import Product
 from scrapingstore.quality.gates import evaluate_quality_gate
 from scrapingstore.quality.smells import detect_smells
-from scrapingstore.sources.oxylabs import OxylabsAdapter
+from scrapingstore.sources.oxylabs import OxylabsAdapter, parse_card
 from scrapingstore.sources.results import PageResult, ScrapeRunResult
 from scrapingstore.transport.details import (
     HttpDetailFetcher,
@@ -431,6 +432,54 @@ def test_hidden_availability_text_does_not_confirm_the_metadata():
         _detail_page('<p class="availability" style="display:block">In Stock</p>')
     )
     assert shown.availability == "In Stock"
+
+
+def test_text_inside_a_hidden_descendant_does_not_count():
+    # A visible element whose only text is hidden confirms nothing.
+    for markup in (
+        '<p class="availability"><span hidden>In Stock</span></p>',
+        '<p class="availability"><span style="display:none">In Stock</span></p>',
+        '<p class="availability"><!-- In Stock --></p>',
+        '<p class="availability"><script>"In Stock"</script></p>',
+    ):
+        facts = OxylabsAdapter().parse_detail_availability(_detail_page(markup))
+        assert facts.availability == "Unknown", markup
+        assert facts.reason == "detail page shows no availability text to confirm it", markup
+
+    # Hidden words inside shown text are dropped, so they cannot change what it says.
+    facts = OxylabsAdapter().parse_detail_availability(
+        _detail_page('<p class="availability"><span hidden>Out of Stock</span> In Stock</p>')
+    )
+    assert facts.availability == "In Stock"
+    assert facts.raw == "og:availability=InStock; text=In Stock"
+
+
+def test_a_title_is_read_without_its_hidden_parts():
+    adapter = OxylabsAdapter()
+    assert (
+        adapter.parse_detail_availability(_detail_page("", "Real<span hidden> Decoy</span>")).title
+        == "Real"
+    )
+    facts = adapter.parse_detail_availability(
+        _detail_page('<p class="availability">In Stock</p>', "<span hidden>Decoy</span>")
+    )
+    assert facts.title is None
+
+
+def test_listing_cards_ignore_hidden_text():
+    card = (
+        '<div class="product-card" data-product-id="7">'
+        '<a class="card-header" href="/products/7"><h4 class="title">Game<span hidden> Decoy</span></h4></a>'
+        '<div class="price-wrapper">10,00 €</div>'
+        '<p class="availability" hidden>Out of Stock</p>'
+        '<p class="availability"><span style="display:none">Out of Stock</span>In Stock</p>'
+        "</div>"
+    )
+    soup = BeautifulSoup(card, "html.parser")
+    product = parse_card(soup.select_one(".product-card"), "https://sandbox.oxylabs.io/products")
+    assert product.name == "Game"
+    assert product.availability == "In Stock"
+    assert product.availability_raw == "In Stock"
 
 
 def test_every_visible_availability_text_must_agree():
