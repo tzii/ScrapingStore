@@ -8,7 +8,7 @@
 
 ScrapingStore saves each collection as a separate run in SQLite, together with the raw HTML of every page. A price it can't read is stored as unknown, never as zero. A product that isn't seen in a run is reported as not seen, never as sold out. When a run reads far fewer prices than usual, it is marked `degraded` and isn't published unless you ask for it. You can `diff` two runs, `blame` a product's fields, and `reparse` old runs with a newer parser.
 
-**[Demo report](https://tzii.github.io/ScrapingStore/)**: five weekly runs of a simulated store, built with `scrapingstore demo`.
+**[Demo report](https://tzii.github.io/ScrapingStore/)**: five weekly runs of a simulated store (`MockMarket`), built offline with `scrapingstore demo`. Real data comes from [a daily collection of itch.io](#real-data-a-daily-itchio-collection).
 
 ![The demo report: a sentence summarising the latest run, charts of typical price change, price changes and stock per run, then one row per product and one column per run](assets/report.png)
 
@@ -34,7 +34,8 @@ ScrapingStore saves each collection as a separate run in SQLite, together with t
 - **Careful comparisons.** The summary only compares the last two runs, and only products with a stable ID, the same way `diff` does. If a price changed across a run that couldn't read it, the report marks it ▽ or △ instead of guessing which run it changed in.
 - **Data checks (`smells`).** Flags placeholder images, stock read from "Add to Basket" button text, stock that alternates by position, prices that all end in `.99`, identical timestamps, missing product IDs, and a shifted price distribution compared with the last complete run.
 - **A CLI built around runs:** `scrape` (`collect`), `runs` (`log`), `inspect-run` (`show`), `diff`, `blame`, `reparse`, `smells`, `doctor`, `demo`, `generate-report` (`report`), `export`, `serve` and `tui`. Runs can be named by short ID, `@latest` or `@prev`.
-- **Adapters and transports.** Oxylabs sandbox, Schema.org JSON-LD, TOML recipes and a seeded `MockMarket`, fetched over HTTP (with ETag), a Playwright browser, or replayed from the archive. `--type auto` tries HTTP first and falls back to the browser.
+- **Adapters and transports.** Oxylabs sandbox, itch.io RSS feeds, Schema.org JSON-LD, TOML recipes and a seeded `MockMarket` (the offline demo), fetched over HTTP (with ETag), a Playwright browser, or replayed from the archive. `--type auto` tries HTTP first and falls back to the browser.
+- **Polite by default.** Every request carries the project's User-Agent and is checked against the site's robots.txt first (RFC 9309, wildcards included); a forbidden page is never requested, and a robots.txt `Crawl-delay` longer than `--delay` wins.
 
 ---
 
@@ -69,6 +70,12 @@ The sandbox's listing pages don't show stock, so a plain `scrape` saves it as `U
 scrapingstore scrape --pages 2 --delay 1.5 --stock-from-details
 ```
 
+itch.io publishes its browse pages as RSS, and allows collecting them (its robots.txt only excludes search, downloads, checkout and embeds). Games are digital, so stock is stored as `Unknown`; prices change when sales start and end:
+
+```bash
+scrapingstore scrape --source itch --type static --pages 2 --delay 2
+```
+
 For storefronts that need JavaScript, install Chromium for Playwright:
 
 ```bash
@@ -78,12 +85,23 @@ scrapingstore scrape --type browser --pages 5
 
 ---
 
+## Real data: a daily itch.io collection
+
+`.github/workflows/collect.yml` runs once a day (07:23 UTC) and commits its ledgers to the [`collected-data`](https://github.com/tzii/ScrapingStore/tree/collected-data) branch, git-scraping style:
+
+- **itch.io top sellers**, feed pages 1-2 (72 games). The raw feed of each run is kept in the ledger and as plain XML, so `git log -p itch/raw` shows what itch.io changed, independently of the parser.
+- **A control on a store that never changes.** The Oxylabs sandbox is collected with `--stock-from-details` and checked by `scripts/sandbox_control.py`, which reads SQLite without importing ScrapingStore. It requires an exact match with the ground truth (64 products, every field) and 0 price and 0 stock changes since the previous day. If the collector itself drifted, this is where it shows, so a change reported for itch.io can be trusted.
+
+The workflow also builds the report from the itch.io runs, labelled with their date range. It publishes to GitHub Pages once the repository's Pages source is set to GitHub Actions and the variable `PAGES_FROM_ACTIONS` is `true`; the MockMarket demo then moves to `/demo/`.
+
+---
+
 ## Architecture
 
 ```mermaid
 flowchart TD
     CLI["CLI, TUI and local server (scrapingstore/cli/)"] --> Transport["Transports: HTTP (ETag) · Browser · Archive replay"]
-    Transport --> Adapters["Adapters: Oxylabs · JSON-LD · TOML recipe · MockMarket"]
+    Transport --> Adapters["Adapters: Oxylabs · itch.io RSS · JSON-LD · TOML recipe · MockMarket"]
     Adapters --> Quality["Quality gate and data checks (scrapingstore/quality/)"]
     Quality --> Ledger[("SQLite: runs, pages, raw .html.gz, observations")]
     Ledger --> Analytics["Analytics: exact price diffs, restock times, possibly delisted"]

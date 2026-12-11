@@ -61,6 +61,18 @@ def _keep_repo_data_runs_untouched():
     assert not added, f"test wrote {len(added)} file(s) into {REPO_RUNS_DIR}: {added}"
 
 
+@pytest.fixture(autouse=True)
+def _no_network_robots_txt(monkeypatch):
+    """`scrape` checks robots.txt first; tests answer "no robots.txt" instead of the network.
+
+    Robots tests pass their own fetch function to RobotsPolicy, so this does not hide them.
+    """
+    monkeypatch.setattr(
+        "scrapingstore.transport.rate_limit._fetch_robots_txt",
+        lambda url, user_agent, timeout: (404, ""),
+    )
+
+
 def pytest_sessionstart(session):
     session.config.stash[_RUNS_AT_START] = _run_files()
 

@@ -1,0 +1,64 @@
+"""Write the raw pages a saved run fetched to plain files, for a git-scraping history.
+
+The ledger keeps every fetched page gzipped and content-addressed. Committing the latest
+pages as ordinary files as well means `git log -p` on them shows what the source itself
+changed, independently of ScrapingStore's parser. Standard library only:
+
+    python scripts/export_raw_pages.py --db collected/itch/data/products.db \\
+        --out collected/itch/raw --name top-sellers --ext xml
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import sqlite3
+import sys
+from pathlib import Path
+from typing import List
+
+
+def export(db: Path, out: Path, name: str, ext: str) -> List[Path]:
+    connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        row = connection.execute(
+            "SELECT id FROM collectionrun WHERE scraper_type != 'archive_reparse' "
+            "ORDER BY started_at DESC, id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            raise SystemExit(f"{db} has no collected runs")
+        pages = connection.execute(
+            "SELECT p.page_number, p.raw_blob_sha256, b.content_gz FROM pagerecord p "
+            "JOIN rawpageblob b ON b.sha256 = p.raw_blob_sha256 "
+            "WHERE p.run_id = ? ORDER BY p.page_number",
+            (row[0],),
+        ).fetchall()
+    finally:
+        connection.close()
+    out.mkdir(parents=True, exist_ok=True)
+    written = []
+    for number, sha256, content_gz in pages:
+        content = gzip.decompress(content_gz)
+        if hashlib.sha256(content).hexdigest() != sha256:
+            raise SystemExit(f"page {number}: archived bytes do not match {sha256}")
+        path = out / f"{name}-page-{number}.{ext}"
+        path.write_bytes(content)
+        written.append(path)
+    return written
+
+
+def main(argv: List[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--db", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--name", required=True)
+    parser.add_argument("--ext", default="html")
+    args = parser.parse_args(argv)
+    for path in export(args.db, args.out, args.name, args.ext):
+        print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

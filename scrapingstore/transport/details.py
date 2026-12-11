@@ -23,7 +23,7 @@ import requests
 from scrapingstore.config import get_settings
 from scrapingstore.ledger.models import Product
 from scrapingstore.sources.results import DetailPageResult, ScrapeRunResult
-from scrapingstore.transport.rate_limit import TRANSIENT_STATUSES, retry_delay
+from scrapingstore.transport.rate_limit import TRANSIENT_STATUSES, RobotsPolicy, retry_delay
 
 DetailCallback = Callable[[DetailPageResult, ScrapeRunResult], None]
 
@@ -54,6 +54,8 @@ class FetchOutcome:
     errors: List[str] = field(default_factory=list)
     # Stock reason to record when there is no content; defaults to the fetch errors.
     reason: Optional[str] = None
+    # Deliberately not requested (robots.txt forbids it): skipped, not failed.
+    skipped: bool = False
 
 
 Fetcher = Callable[[str], FetchOutcome]
@@ -130,7 +132,11 @@ def resolve_detail_stock(
             detail.http_status = outcome.http_status
             detail.attempts = outcome.attempts
             detail.elapsed_ms = outcome.elapsed_ms
-            if outcome.content is None:
+            if outcome.skipped:
+                detail.status = "skipped"
+                detail.errors = outcome.errors
+                detail.failure_reason = outcome.reason
+            elif outcome.content is None:
                 detail.status = "failed"
                 detail.errors = outcome.errors or ["no response"]
                 detail.failure_reason = outcome.reason
@@ -150,7 +156,7 @@ def resolve_detail_stock(
 
 def _apply(product: Product, detail: DetailPageResult, adapter: Any) -> None:
     if detail.status == "skipped":
-        product.availability_reason = "no detail page to read stock from"
+        product.availability_reason = detail.failure_reason or "no detail page to read stock from"
     elif detail.raw_html is None:
         product.availability = "Unknown"
         product.availability_raw = None
@@ -179,8 +185,10 @@ class HttpDetailFetcher:
         timeout: float = 30.0,
         max_attempts: int = 3,
         deadline: Optional[float] = None,
+        robots: Optional[RobotsPolicy] = None,
     ) -> None:
         self.session = session
+        self.robots = robots
         self.delay = delay
         self.timeout = timeout
         self.max_attempts = max_attempts
@@ -192,6 +200,13 @@ class HttpDetailFetcher:
 
     def __call__(self, url: str) -> FetchOutcome:
         outcome = FetchOutcome()
+        if self.robots is not None:
+            decision = self.robots.check(url)
+            if not decision.allowed:
+                outcome.skipped = True
+                outcome.errors = [f"robots_disallowed: {decision.robots_url} forbids this page"]
+                outcome.reason = "robots.txt forbids the detail page"
+                return outcome
         for attempt in range(1, self.max_attempts + 1):
             left = self._left(max(self.next_start, time.monotonic()))
             if left is not None and left <= 0:
@@ -256,6 +271,7 @@ def collect_detail_stock(
     deadline: Optional[float] = None,
     session: Optional[requests.Session] = None,
     on_detail: Optional[DetailCallback] = None,
+    robots: Optional[RobotsPolicy] = None,
 ) -> None:
     """Fetch the detail page of every in-scope product and record its stock on the product."""
     if not supports_detail_stock(adapter):
@@ -269,7 +285,12 @@ def collect_detail_stock(
     if own_session:
         http.headers.update({"User-Agent": get_settings().user_agent})
     fetcher = HttpDetailFetcher(
-        http, delay=delay, timeout=timeout, max_attempts=max_attempts, deadline=deadline
+        http,
+        delay=delay,
+        timeout=timeout,
+        max_attempts=max_attempts,
+        deadline=deadline,
+        robots=robots,
     )
     try:
         resolve_detail_stock(run, adapter, fetcher, on_detail=on_detail)

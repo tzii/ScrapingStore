@@ -1,0 +1,237 @@
+"""robots.txt is obeyed before every request a collection makes (RFC 9309)."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Tuple
+from unittest.mock import patch
+
+import pytest
+from typer.testing import CliRunner
+
+from scrapingstore.cli.app import app
+from scrapingstore.sources.itch import DEFAULT_FEED_URL
+from scrapingstore.sources.oxylabs import OxylabsAdapter
+from scrapingstore.sources.results import ScrapeRunResult
+from scrapingstore.transport.details import collect_detail_stock
+from scrapingstore.transport.http import StaticScraper
+from scrapingstore.transport.rate_limit import RobotsPolicy, RobotsRules
+
+UA = "ScrapingStore/3.1 (+https://github.com/tzii/ScrapingStore)"
+
+
+def rules(text: str) -> RobotsRules:
+    return RobotsRules.parse(text, UA)
+
+
+@pytest.mark.parametrize(
+    ("robots", "path", "allowed"),
+    [
+        ("User-agent: *\nDisallow: /", "/products", False),
+        ("User-agent: *\nDisallow:", "/products", True),
+        ("User-agent: *\nDisallow: /search", "/search?q=x", False),
+        ("User-agent: *\nDisallow: /search", "/games/top-sellers.xml", True),
+        # The longest match decides; Allow wins a tie.
+        ("User-agent: *\nDisallow: /games/\nAllow: /games/top", "/games/top-sellers.xml", True),
+        ("User-agent: *\nAllow: /games/\nDisallow: /games/top", "/games/top-sellers.xml", False),
+        ("User-agent: *\nDisallow: /a\nAllow: /a", "/a", True),
+        # Wildcards and end anchors, which urllib.robotparser ignores.
+        ("User-agent: *\nDisallow: /*?page=", "/products?page=2", False),
+        ("User-agent: *\nDisallow: /*?page=", "/products", True),
+        ("User-agent: *\nDisallow: /*.xml$", "/games/top-sellers.xml", False),
+        ("User-agent: *\nDisallow: /*.xml$", "/games/top-sellers.xml?page=2", True),
+        # Percent-encoding is normalized on both sides.
+        ("User-agent: *\nDisallow: /a~b", "/a%7Eb", False),
+        # robots.txt itself is always allowed.
+        ("User-agent: *\nDisallow: /", "/robots.txt", True),
+        # A group for this crawler's product token replaces the * group.
+        ("User-agent: *\nDisallow: /\n\nUser-agent: scrapingstore\nAllow: /", "/x", True),
+        ("User-agent: *\nAllow: /\n\nUser-agent: ScrapingStore\nDisallow: /x", "/x", False),
+        # Groups for the same agent are merged; other agents' groups are ignored.
+        (
+            "User-agent: ScrapingStore\nDisallow: /a\nUser-agent: other\nDisallow: /b\n"
+            "User-agent: ScrapingStore\nDisallow: /c",
+            "/c",
+            False,
+        ),
+        ("User-agent: other\nDisallow: /", "/x", True),
+        # Comments and unknown lines are ignored.
+        ("# hi\nHost: x\nUser-agent: * # all\nDisallow: /p # private", "/p/1", False),
+    ],
+)
+def test_rules(robots, path, allowed):
+    assert rules(robots).allows("https://example.test" + path) is allowed
+
+
+def test_crawl_delay_is_read_from_the_matching_group():
+    assert rules("User-agent: *\nCrawl-delay: 4\nDisallow:").crawl_delay == 4.0
+    assert rules("User-agent: other\nCrawl-delay: 9").crawl_delay is None
+
+
+class Fetches:
+    def __init__(self, answer: Tuple[Optional[int], str]):
+        self.answer = answer
+        self.urls: List[str] = []
+
+    def __call__(self, url: str, user_agent: str, timeout: float) -> Tuple[Optional[int], str]:
+        self.urls.append(url)
+        return self.answer
+
+
+@pytest.mark.parametrize(
+    ("answer", "allowed"),
+    [
+        ((200, "User-agent: *\nDisallow: /private"), True),
+        ((404, ""), True),
+        ((403, ""), True),  # RFC 9309 2.3.1.3: 4xx means no rules
+        ((503, ""), False),  # 2.3.1.4: 5xx means do not crawl
+        ((None, "ConnectionError: refused"), False),
+    ],
+)
+def test_policy_follows_rfc_9309_for_http_status(answer, allowed):
+    policy = RobotsPolicy(UA, fetch=Fetches(answer))
+    assert policy.check("https://example.test/products").allowed is allowed
+
+
+def test_policy_fetches_robots_once_per_origin():
+    fetch = Fetches((200, "User-agent: *\nDisallow: /private"))
+    policy = RobotsPolicy(UA, fetch=fetch)
+    assert policy.check("https://example.test/a").allowed
+    assert not policy.check("https://example.test/private/x").allowed
+    assert policy.check("https://other.test/private/x").allowed is False
+    assert fetch.urls == ["https://example.test/robots.txt", "https://other.test/robots.txt"]
+
+
+def _serve_robots(monkeypatch, text: str, status: int = 200) -> None:
+    monkeypatch.setattr(
+        "scrapingstore.transport.rate_limit._fetch_robots_txt",
+        lambda url, user_agent, timeout: (status, text),
+    )
+
+
+def test_scrape_refuses_a_forbidden_source_and_saves_nothing(monkeypatch, tmp_path):
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    _serve_robots(monkeypatch, "User-agent: *\nDisallow: /products")
+    with patch("scrapingstore.cli.app.StaticScraper") as scraper:
+        result = CliRunner().invoke(app, ["scrape", "--type", "static", "--no-dashboard"])
+    assert result.exit_code == 1
+    assert "robots.txt forbids https://sandbox.oxylabs.io/products" in result.output
+    assert "Nothing was collected" in result.output
+    scraper.assert_not_called()
+    assert not (tmp_path / "data" / "runs").exists()
+
+
+def test_scrape_raises_the_delay_to_the_crawl_delay(monkeypatch, tmp_path):
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    _serve_robots(monkeypatch, "User-agent: *\nCrawl-delay: 3")
+    with patch("scrapingstore.cli.app.StaticScraper") as scraper:
+        scraper.return_value.scrape.side_effect = RuntimeError("stop here")
+        CliRunner().invoke(
+            app, ["scrape", "--type", "static", "--delay", "1.5", "--no-dashboard", "--no-export"]
+        )
+    assert scraper.call_args.kwargs["delay"] == 3.0
+    assert isinstance(scraper.call_args.kwargs["robots"], RobotsPolicy)
+
+
+def test_scrape_itch_uses_the_feed_url_by_default(monkeypatch, tmp_path):
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    monkeypatch.setenv("BASE_URL", "https://sandbox.oxylabs.io/products")
+    with patch("scrapingstore.cli.app.StaticScraper") as scraper:
+        scraper.return_value.scrape.side_effect = RuntimeError("stop here")
+        CliRunner().invoke(
+            app, ["scrape", "--source", "itch", "--type", "static", "--no-dashboard", "--no-export"]
+        )
+    assert scraper.call_args.kwargs["base_url"] == DEFAULT_FEED_URL
+
+
+class FakeResponse:
+    def __init__(self, content: bytes):
+        self.status_code = 200
+        self.content = content
+        self.headers: Dict[str, str] = {}
+
+
+def test_collection_stops_before_a_forbidden_later_page(sample_html_bytes):
+    policy = RobotsPolicy(UA, fetch=Fetches((200, "User-agent: *\nDisallow: /*page=2")))
+    scraper = StaticScraper("https://shop.test/products", delay=0, robots=policy)
+    requested: List[str] = []
+
+    def get(url: str, **kwargs: Any) -> FakeResponse:
+        requested.append(url)
+        return FakeResponse(sample_html_bytes)
+
+    scraper.session.get = get  # type: ignore[method-assign]
+    run = scraper.scrape(max_pages=3)
+    assert requested == ["https://shop.test/products"]
+    assert run.stop_reason == "robots_disallowed"
+    assert run.status == "partial"
+    assert run.errors[0].startswith("robots_disallowed: https://shop.test/robots.txt forbids")
+
+
+def test_a_forbidden_detail_page_is_skipped_and_replayed_as_skipped(db_manager):
+    from tests.test_stock_evidence import ScriptedSession, _replayed, _save, listing_run
+
+    run = listing_run()
+    forbidden = run.products[1].product_url
+    policy = RobotsPolicy(UA, fetch=Fetches((200, "User-agent: *\nDisallow: /products/2$")))
+    session = ScriptedSession()
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=session, robots=policy)  # type: ignore[arg-type]
+    assert forbidden not in [c["url"] for c in session.calls]
+    assert len(session.calls) == 31
+    assert [d.status for d in run.detail_pages[:3]] == ["success", "skipped", "success"]
+    assert run.products[1].product_url == forbidden
+    assert run.products[1].availability == "Unknown"
+    assert run.products[1].availability_reason == "robots.txt forbids the detail page"
+    assert run.status == "complete"
+
+    _save(db_manager, run)
+    replay = _replayed(db_manager, run)
+    assert replay["manifest"]["status"] == "complete"
+    assert replay["manifest"]["detail_pages"]["skipped"] == 1
+    product = replay["products"][run.products[1].source_key]
+    assert product.availability_reason == "robots.txt forbids the detail page"
+
+
+def test_run_manifest_records_the_robots_check(monkeypatch, tmp_path):
+    import json
+
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    _serve_robots(monkeypatch, "User-agent: *\nDisallow: /private")
+    run = ScrapeRunResult("https://sandbox.oxylabs.io/products", 1, "static").finish("page_limit")
+    with patch("scrapingstore.cli.app.StaticScraper") as scraper:
+        scraper.return_value.scrape.return_value = run
+        CliRunner().invoke(
+            app, ["scrape", "--type", "static", "--pages", "1", "--no-dashboard", "--no-export"]
+        )
+    manifest = json.loads(next((tmp_path / "data" / "runs").glob("*.json")).read_text())
+    assert manifest["configuration"]["robots_txt"] == {
+        "checked": True,
+        "url": "https://sandbox.oxylabs.io/robots.txt",
+        "note": "robots.txt parsed",
+        "crawl_delay": None,
+    }
+
+
+def test_the_first_page_waits_the_delay_after_the_robots_request(monkeypatch, tmp_path):
+    import time
+
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    fetched: List[float] = []
+
+    def fetch(url: str, user_agent: str, timeout: float) -> Tuple[Optional[int], str]:
+        fetched.append(time.monotonic())
+        return 404, ""
+
+    monkeypatch.setattr("scrapingstore.transport.rate_limit._fetch_robots_txt", fetch)
+    started: List[float] = []
+
+    def first_page(**kwargs: Any) -> None:
+        started.append(time.monotonic())
+        raise RuntimeError("stop after recording when page 1 would be requested")
+
+    with patch("scrapingstore.cli.app.StaticScraper") as scraper:
+        scraper.return_value.scrape.side_effect = first_page
+        CliRunner().invoke(
+            app, ["scrape", "--type", "static", "--delay", "0.3", "--no-dashboard", "--no-export"]
+        )
+    assert len(fetched) == 1 and len(started) == 1
+    assert started[0] - fetched[0] >= 0.3

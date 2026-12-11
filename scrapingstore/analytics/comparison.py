@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from scrapingstore.ledger.models import Product
 
@@ -121,6 +121,18 @@ def compare_observations(
     }
 
 
+_SYMBOLS = {"EUR": "€", "USD": "$", "GBP": "£"}
+
+
+def format_money(value: Optional[float], currency: Optional[str]) -> str:
+    """€12.99, $2.00, £17.50, or "12.00 CAD" for currencies without a symbol here."""
+    if value is None:
+        return "—"
+    code = (currency or "EUR").upper()
+    symbol = _SYMBOLS.get(code)
+    return f"{symbol}{value:.2f}" if symbol else f"{value:.2f} {code}"
+
+
 def format_diff_summary(diff: Dict[str, Any], *, max_rows: int = 15) -> str:
     """Render a compact, readable summary of a comparison payload."""
     s = diff["summary"]
@@ -137,8 +149,8 @@ def format_diff_summary(diff: Dict[str, Any], *, max_rows: int = 15) -> str:
         ch = entry["changes"]
         if "price" in ch:
             p = ch["price"]
-            old_v = "—" if p["old"]["value"] is None else f"€{p['old']['value']:.2f}"
-            new_v = "—" if p["new"]["value"] is None else f"€{p['new']['value']:.2f}"
+            old_v = format_money(p["old"]["value"], p["old"]["currency"])
+            new_v = format_money(p["new"]["value"], p["new"]["currency"])
             pct = f" ({p['percent']:+.1f}%)" if p.get("percent") is not None else ""
             parts.append(f"price {old_v} -> {new_v}{pct}")
         if "availability" in ch:

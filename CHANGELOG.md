@@ -14,7 +14,14 @@ All notable changes to this project will be documented in this file.
 - `reparse` reports stock and category differences.
 - Ground-truth fixtures for sandbox listing pages 1-2 and all 64 detail pages, with a test that compares every parsed field (`tests/test_sandbox_ground_truth.py`).
 
+- **itch.io source (`--source itch`).** Reads itch.io browse feeds (default: top sellers): name, price and currency, the game's URL as its ID, and genre from the title. Stock is `Unknown`, with the reason: games are digital. `reparse` now picks the adapter that collected a run from its manifest.
+- **robots.txt is enforced.** `scrape` checks robots.txt before page 1, every later page and every detail page, using RFC 9309 rules: the product-token group, the longest match, `*` and `$` wildcards, a 4xx meaning no rules, and an unreachable file or a 5xx meaning do not crawl. A forbidden page 1 exits 1 before anything is saved. A `Crawl-delay` longer than `--delay` wins, page 1 is spaced after the robots.txt request, and the check is recorded in the run manifest.
+- **Daily collection** (`.github/workflows/collect.yml`): itch.io top sellers and a sandbox control, committed to the `collected-data` branch. `scripts/sandbox_control.py` fails the run unless the sandbox matches the ground truth exactly and shows no price or stock change since the previous day. `scripts/export_raw_pages.py` writes a run's raw pages to plain files.
+- `generate-report --scope` labels the report, with `{first}`, `{last}` and `{runs}` filled in from the runs shown, and `--output` picks the file.
+- `scripts/sandbox_accuracy.py --strict` exits 1 unless a run matches the ground truth exactly.
+
 ### Changed
+- `diff` and the TUI print prices in their own currency ($, £, or the code) instead of always €.
 - Parser version 3.1. The quality gate compares stock coverage only with earlier runs that read stock the same way (same parser version and stock source), so the stock change above is not reported as selector drift; price, image and identity coverage still use every earlier complete run.
 - `smells` also flags stock taken from purchase text joined with other controls (`Add to Basket View details`).
 

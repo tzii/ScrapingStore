@@ -108,6 +108,19 @@ class BrowserScraper(BaseScraper):
             if not self.remaining(deadline):
                 return "deadline"
             numbers = list(range(start, min(start + self.concurrency, limit + 1)))
+            blocked = next(
+                (
+                    (n, reason)
+                    for n in numbers
+                    if (reason := self.robots_block(self.page_url(n))) is not None
+                ),
+                None,
+            )
+            if blocked is not None:
+                numbers = [n for n in numbers if n < blocked[0]]
+                run.errors.append(blocked[1])
+                if not numbers:
+                    return "robots_disallowed"
             completed: list[PageResult] = []
 
             async def collect(number: int, batch: list[PageResult] = completed) -> None:
@@ -153,6 +166,8 @@ class BrowserScraper(BaseScraper):
                 reason = reason or page_reason
             if reason:
                 return reason
+            if blocked is not None:
+                return "robots_disallowed"
             if start + self.concurrency <= limit and self.delay > 0:
                 await asyncio.sleep(min(self.delay, self.remaining(deadline)))
 

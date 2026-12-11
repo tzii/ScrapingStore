@@ -1,0 +1,288 @@
+"""itch.io RSS feeds: every item parsed, checked against an independent reading of the XML."""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import re
+from pathlib import Path
+from typing import Dict, List, Optional
+
+import pytest
+
+from scrapingstore.ledger.models import Product
+from scrapingstore.sources.itch import (
+    DEFAULT_FEED_URL,
+    NO_STOCK_REASON,
+    ItchFeedAdapter,
+    feed_price,
+    parse_feed,
+)
+from scrapingstore.sources.oxylabs import OxylabsAdapter
+from scrapingstore.sources.registry import adapter_for_source
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "itch"
+FEEDS = {
+    "top-sellers-page-1.xml": (DEFAULT_FEED_URL, 1),
+    "top-sellers-page-2.xml": (DEFAULT_FEED_URL + "?page=2", 2),
+    "on-sale-page-1.xml": ("https://itch.io/games/on-sale.xml", 1),
+}
+HASHES = {
+    "top-sellers-page-1.xml": "58b464d73fc7f93b37adf2b5f8a9c2e2ebcae9862383e80f533cd708b8d2d960",
+    "top-sellers-page-2.xml": "d133dd7e7a4217b4fb4a083edf3fae6ea1bef01df5a627d97cf97b3358fc7630",
+    "on-sale-page-1.xml": "ca9702a787c3b752b029747cf5d94738a278c347ea48b4fd5159eabfb5f4362d",
+}
+
+
+def _parsed(name: str) -> List[Product]:
+    url, number = FEEDS[name]
+    result = parse_feed((FIXTURES / name).read_bytes(), url, number)
+    assert result.status == "success", result.errors
+    return result.products
+
+
+def _independent(name: str) -> List[Dict[str, Optional[str]]]:
+    """Read each <item> with regular expressions only, not with the adapter's XML parser."""
+    text = (FIXTURES / name).read_text(encoding="utf-8")
+    items = []
+    for block in re.findall(r"<item>(.*?)</item>", text, re.S):
+
+        def field(tag: str, block: str = block) -> Optional[str]:
+            match = re.search(rf"<{tag}>(.*?)</{tag}>", block, re.S)
+            return html.unescape(match.group(1)).strip() if match else None
+
+        items.append({t: field(t) for t in ("guid", "plainTitle", "price", "currency")})
+    return items
+
+
+def _minor(price: str) -> int:
+    whole, cents = re.search(r"(\d+)\.(\d{2})", price).groups()  # type: ignore[union-attr]
+    return int(whole) * 100 + int(cents)
+
+
+@pytest.mark.parametrize("name", sorted(FEEDS))
+def test_fixture_bytes_are_unchanged(name):
+    assert hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest() == HASHES[name]
+
+
+@pytest.mark.parametrize("name", sorted(FEEDS))
+def test_every_item_matches_an_independent_reading(name):
+    products = _parsed(name)
+    truth = _independent(name)
+    assert len(products) == len(truth) == 36
+    for product, item in zip(products, truth, strict=True):
+        creator = re.match(r"https://([^.]+)\.itch\.io/(.+)$", item["guid"] or "")
+        assert creator, item["guid"]
+        assert product.product_url == item["guid"]
+        assert product.source_id == f"{creator.group(1)}/{creator.group(2)}"
+        assert product.identity_kind == "native"
+        assert product.name == item["plainTitle"]
+        assert product.currency == item["currency"]
+        assert product.price_status == "known"
+        assert product.price_minor == _minor(item["price"] or "")
+        assert product.availability == "Unknown"
+        assert product.availability_reason == NO_STOCK_REASON
+
+
+def test_ids_are_unique_and_pages_do_not_overlap():
+    first = {p.source_key for p in _parsed("top-sellers-page-1.xml")}
+    second = {p.source_key for p in _parsed("top-sellers-page-2.xml")}
+    assert len(first) == len(second) == 36
+    assert not first & second
+
+
+def _by_name(name: str) -> Dict[str, Product]:
+    return {p.name: p for p in _parsed(name)}
+
+
+@pytest.mark.parametrize(
+    ("feed", "game", "price_minor", "currency", "categories"),
+    [
+        # Regular price.
+        ("top-sellers-page-1.xml", "DummyWar", 200, "USD", ["Shooter"]),
+        # On sale: <price> is the price paid now; the title also carries "[20% Off]".
+        ("top-sellers-page-1.xml", "Trench Engr.", 1999, "USD", ["Strategy"]),
+        # Free game: the title says [Free], <price> says $0.00.
+        ("top-sellers-page-1.xml", "Sorting Order", 0, "USD", ["Simulation"]),
+        # <platforms> says html, the title still lists Windows/macOS/Android.
+        (
+            "top-sellers-page-1.xml",
+            "Flopbox – Gore Ragdoll Physics Sandbox",
+            499,
+            "USD",
+            ["Simulation"],
+        ),
+        # No genre token at all.
+        ("top-sellers-page-1.xml", "PocketMulator", 299, "USD", None),
+        # Euro price written with a trailing symbol.
+        ("top-sellers-page-2.xml", "Love Protocol - Feminization", 1500, "EUR", None),
+        # Pound price, on sale.
+        (
+            "top-sellers-page-2.xml",
+            "Dead Dating - Your Gay Summer Horror Bromance",
+            1750,
+            "GBP",
+            ["Adventure"],
+        ),
+        # A bracket in the game's own name is not a tag.
+        ("top-sellers-page-2.xml", "14 Days With You [DEMO]", 0, "USD", ["Visual Novel"]),
+        # "[0% Off]" is a discount token like any other.
+        ("on-sale-page-1.xml", "Night of the Nun... aka Nun Massacre", 495, "USD", ["Survival"]),
+    ],
+)
+def test_known_cases(feed, game, price_minor, currency, categories):
+    product = _by_name(feed)[game]
+    assert product.price_minor == price_minor
+    assert product.currency == currency
+    assert product.categories == categories
+    assert product.category == (categories[0] if categories else None)
+
+
+def test_a_dtd_is_refused():
+    raw = b'<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY x "y">]><rss><channel></channel></rss>'
+    result = parse_feed(raw, DEFAULT_FEED_URL, 1)
+    assert result.status == "failed"
+    assert "DTD" in result.errors[0]
+
+
+def test_html_instead_of_rss_is_a_layout_failure():
+    result = parse_feed(b"<html><body>Rate limited</body></html>", DEFAULT_FEED_URL, 1)
+    assert result.status == "failed"
+    assert result.errors[0].startswith("layout_unrecognized")
+
+
+def test_a_channel_without_items_is_the_end_of_the_feed():
+    raw = b'<?xml version="1.0"?><rss version="2.0"><channel><title>t</title></channel></rss>'
+    result = parse_feed(raw, DEFAULT_FEED_URL + "?page=99", 99)
+    assert result.status == "empty" and result.source_end
+
+
+@pytest.mark.parametrize(
+    ("price", "currency", "status"),
+    [
+        ("$2.00", "USD", "known"),
+        ("15.00€", "EUR", "known"),
+        ("2.00", "USD", "known"),
+        ("$2.00", "EUR", "ambiguous"),
+        ("CA$5.00", "CAD", "ambiguous"),
+        ("¥500", "JPY", "unsupported"),
+        (None, "USD", "missing"),
+    ],
+)
+def test_feed_price_checks_the_symbol_against_the_currency(price, currency, status):
+    assert feed_price(price, currency).status == status
+
+
+def test_reparse_finds_the_adapter_from_the_run_manifest():
+    assert isinstance(adapter_for_source("itch"), ItchFeedAdapter)
+    assert type(adapter_for_source(None)) is OxylabsAdapter
+    with pytest.raises(ValueError, match="custom-recipe"):
+        adapter_for_source("custom-recipe")
+
+
+def test_an_itch_run_is_reproduced_by_reparse(db_manager):
+    from scrapingstore.ledger.database import HISTORY_VERSION
+    from scrapingstore.sources.results import ScrapeRunResult, clean_products
+    from scrapingstore.transport.archive import reparse_run
+
+    adapter = ItchFeedAdapter()
+    run = ScrapeRunResult(DEFAULT_FEED_URL, 2, "static", source_name="itch")
+    for name in ("top-sellers-page-1.xml", "top-sellers-page-2.xml"):
+        url, number = FEEDS[name]
+        run.pages.append(adapter.parse_page((FIXTURES / name).read_bytes(), url, number))
+    run.finish("page_limit")
+    products = clean_products(run.products)
+    for product in products:
+        product.last_run_id = run.run_id
+    run.accepted_products = len(products)
+    db_manager.save_collection(
+        products, {**run.manifest(), "history_version": HISTORY_VERSION}, raw_pages=run.raw_pages
+    )
+
+    result = reparse_run(db_manager, run.run_id, apply=True)
+
+    assert result["reparsed_products"] == result["original_products"] == 72
+    assert result["parser_diff"]["prices_changed"] == 0
+    assert result["parser_diff"]["categories_changed"] == 0
+    reparsed = {
+        p.source_key: p.price_minor for p in db_manager.get_run_products(result["new_run_id"])
+    }
+    assert reparsed == {p.source_key: p.price_minor for p in products}
+
+
+def _save_feed_run(db, raw: bytes, started: str) -> str:
+    from datetime import datetime
+
+    from scrapingstore.ledger.database import HISTORY_VERSION
+    from scrapingstore.sources.results import ScrapeRunResult, clean_products
+
+    run = ScrapeRunResult(
+        DEFAULT_FEED_URL,
+        1,
+        "static",
+        source_name="itch",
+        started_at=datetime.fromisoformat(started),
+    )
+    run.pages.append(ItchFeedAdapter().parse_page(raw, DEFAULT_FEED_URL, 1))
+    run.finish("page_limit")
+    products = clean_products(run.products)
+    for product in products:
+        product.last_run_id = run.run_id
+    run.accepted_products = len(products)
+    db.save_collection(
+        products, {**run.manifest(), "history_version": HISTORY_VERSION}, raw_pages=run.raw_pages
+    )
+    return run.run_id
+
+
+def test_a_sale_ending_is_a_price_change_that_diff_blame_and_reparse_agree_on(db_manager):
+    """The evidence chain the scheduled runs will need, on a controlled change."""
+    from scrapingstore.analytics.comparison import compare_observations, format_diff_summary
+    from scrapingstore.transport.archive import reparse_run
+
+    before = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
+    # Trench Engr. is on sale at $19.99 (20% off $24.99 in the feed); end the sale.
+    assert b"<price>$19.99</price>" in before
+    after = before.replace(b"<price>$19.99</price>", b"<price>$24.99</price>", 1)
+    old_id = _save_feed_run(db_manager, before, "2026-12-11T07:23:00+00:00")
+    new_id = _save_feed_run(db_manager, after, "2026-12-12T07:23:00+00:00")
+
+    payload = compare_observations(
+        db_manager.get_run(old_id),
+        db_manager.get_run(new_id),
+        db_manager.get_run_products(old_id),
+        db_manager.get_run_products(new_id),
+    )
+    assert payload["summary"]["price_rises"] == 1
+    assert payload["summary"]["price_drops"] == 0
+    (change,) = payload["changes"]
+    assert change["source_key"] == "itch.io:id:turkraftgames/trench-engr"
+    assert change["changes"]["price"]["delta_minor"] == 500
+    assert "price $19.99 -> $24.99 (+25.0%)" in format_diff_summary(payload)
+
+    timeline = db_manager.get_product_timeline("itch.io:id:turkraftgames/trench-engr")
+    assert [row["price_minor"] for row in timeline] == [1999, 2499]
+
+    for run_id, minor in ((old_id, 1999), (new_id, 2499)):
+        result = reparse_run(db_manager, run_id, apply=False)
+        assert result["parser_diff"]["prices_changed"] == 0
+        product = next(p for p in db_manager.get_run_products(run_id) if p.name == "Trench Engr.")
+        assert product.price_minor == minor
+
+
+def test_report_scope_names_the_date_range_of_the_runs_shown(db_manager, tmp_path):
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+
+    raw = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
+    _save_feed_run(db_manager, raw, "2026-12-11T07:23:00+00:00")
+    _save_feed_run(db_manager, raw, "2026-12-25T07:23:00+00:00")
+    out = tmp_path / "site" / "index.html"
+    out.parent.mkdir()
+    _generate_pipeline_dashboard(
+        db_manager,
+        str(out),
+        scope="itch.io top sellers, {first} to {last} ({runs} runs)",
+    )
+    assert "itch.io top sellers, 2026-12-11 to 2026-12-25 (2 runs)" in out.read_text("utf-8")
+    with pytest.raises(ValueError, match="unknown placeholder"):
+        _generate_pipeline_dashboard(db_manager, str(out), scope="{start}")

@@ -44,6 +44,10 @@ class StaticScraper(BaseScraper):
             for number in range(1, limit + 1):
                 if not self.remaining(deadline):
                     return run.finish("deadline")
+                blocked = self.robots_block(self.page_url(number))
+                if blocked:
+                    run.errors.append(blocked)
+                    return run.finish("robots_disallowed")
                 try:
                     page = self._get_page(number, deadline)
                 except KeyboardInterrupt:

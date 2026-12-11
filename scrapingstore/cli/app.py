@@ -30,6 +30,7 @@ from scrapingstore.quality.smells import detect_smells
 from scrapingstore.report.generator import generate_dashboard
 from scrapingstore.report.snapshot import ReportSnapshot
 from scrapingstore.sources.base import SourceAdapter
+from scrapingstore.sources.itch import ItchFeedAdapter
 from scrapingstore.sources.mock_market import MockMarket
 from scrapingstore.sources.oxylabs import OxylabsAdapter
 from scrapingstore.sources.recipe import JsonLdAdapter, RecipeAdapter
@@ -44,7 +45,7 @@ from scrapingstore.transport.browser import BrowserScraper
 from scrapingstore.transport.collector import AutoScraper, BaseScraper
 from scrapingstore.transport.details import collect_detail_stock, supports_detail_stock
 from scrapingstore.transport.http import StaticScraper
-from scrapingstore.transport.rate_limit import check_robots_txt
+from scrapingstore.transport.rate_limit import RobotsPolicy, check_robots_txt
 
 app = typer.Typer(
     help="ScrapingStore: track product prices and stock across repeated collections.",
@@ -63,6 +64,7 @@ class ScraperType(str, Enum):
 class SourceKind(str, Enum):
     oxylabs = "oxylabs"
     jsonld = "jsonld"
+    itch = "itch"
     mock = "mock"
 
 
@@ -73,6 +75,8 @@ def _resolve_adapter(
         return RecipeAdapter.from_toml(recipe)
     if source == SourceKind.jsonld:
         return JsonLdAdapter()
+    if source == SourceKind.itch:
+        return ItchFeedAdapter()
     return OxylabsAdapter()
 
 
@@ -83,13 +87,15 @@ def _create_scraper(
     base_url: Optional[str] = None,
     adapter: Optional[SourceAdapter] = None,
     on_page=None,
+    robots: Optional[RobotsPolicy] = None,
 ) -> BaseScraper:
     url = base_url or get_settings().base_url
+    options = {"adapter": adapter, "on_page": on_page, "robots": robots}
     if scraper_type == ScraperType.static:
-        return StaticScraper(base_url=url, delay=delay, adapter=adapter, on_page=on_page)
+        return StaticScraper(base_url=url, delay=delay, **options)
     if scraper_type == ScraperType.browser:
-        return BrowserScraper(base_url=url, delay=delay, adapter=adapter, on_page=on_page)
-    return AutoScraper(base_url=url, delay=delay, adapter=adapter, on_page=on_page)
+        return BrowserScraper(base_url=url, delay=delay, **options)
+    return AutoScraper(base_url=url, delay=delay, **options)
 
 
 def _diagnose_errors(run: ScrapeRunResult) -> list[str]:
@@ -113,18 +119,36 @@ def _diagnose_errors(run: ScrapeRunResult) -> list[str]:
     return hints
 
 
+def _scope_label(template: str, history: list) -> str:
+    """Fill {first}, {last} (UTC dates of the first and last run shown) and {runs}."""
+    starts = sorted(str(m.get("started_at"))[:10] for m, _ in history if m.get("started_at"))
+    values = {
+        "first": starts[0] if starts else "n/a",
+        "last": starts[-1] if starts else "n/a",
+        "runs": len(history),
+    }
+    try:
+        return template.format(**values)
+    except (KeyError, IndexError, ValueError) as exc:
+        raise ValueError(
+            f"--scope {template!r}: unknown placeholder {exc}; use {{first}}, {{last}} or {{runs}}"
+        ) from exc
+
+
 def _generate_pipeline_dashboard(
     db: DatabaseManager,
     dashboard_path: Optional[str] = None,
     run_id: Optional[str] = None,
     *,
     history_runs: int = 12,
+    scope: Optional[str] = None,
 ) -> str:
     """Write the HTML report for the catalog (with run history) or for one saved run."""
     if run_id is None:
         products, run = db.get_catalog_snapshot()
         history = db.get_multi_run_history(limit=history_runs)
-        snapshot = ReportSnapshot.from_products(products, run=run, history=history)
+        options: Dict[str, Any] = {"scope": _scope_label(scope, history)} if scope else {}
+        snapshot = ReportSnapshot.from_products(products, run=run, history=history, **options)
     else:
         resolved = db.resolve_run_id(run_id)
         snapshot = ReportSnapshot.from_products(
@@ -255,7 +279,7 @@ def scrape(
     source: SourceKind = typer.Option(
         SourceKind.oxylabs,
         "--source",
-        help="Source adapter: oxylabs, jsonld, or mock",
+        help="Source adapter: oxylabs (the sandbox), jsonld, itch (itch.io RSS feeds), or mock",
     ),
     recipe: Optional[Path] = typer.Option(
         None,
@@ -291,14 +315,40 @@ def scrape(
     """Collect product pages, check the result, save the run and build the report."""
     max_pages = None if all_pages else pages
     settings = get_settings()
-    target_url = url or settings.base_url
-    if stock_from_details and (
-        source == SourceKind.mock or not supports_detail_stock(_resolve_adapter(source, recipe))
-    ):
+    chosen = None if source == SourceKind.mock else _resolve_adapter(source, recipe)
+    target_url = url or getattr(chosen, "default_url", None) or settings.base_url
+    if stock_from_details and (chosen is None or not supports_detail_stock(chosen)):
         raise typer.BadParameter(
             "--stock-from-details needs a source with a detail-page parser (oxylabs)",
             param_hint="--stock-from-details",
         )
+    robots: Optional[RobotsPolicy] = None
+    robots_record: Dict[str, Any] = {"checked": False, "note": "RESPECT_ROBOTS=0"}
+    if chosen is not None and settings.respect_robots:
+        robots = RobotsPolicy(settings.user_agent)
+        first_page = chosen.page_url(target_url, 1)
+        decision = robots.check(first_page)
+        robots_record = {
+            "checked": True,
+            "url": decision.robots_url,
+            "note": decision.note,
+            "crawl_delay": decision.crawl_delay,
+        }
+        if not decision.allowed:
+            console.print(
+                f"[red]robots.txt forbids {first_page} for {settings.user_agent}[/red] "
+                f"({decision.note}; {decision.robots_url}). Nothing was collected."
+            )
+            raise typer.Exit(code=1)
+        if decision.crawl_delay is not None and decision.crawl_delay > delay:
+            console.print(
+                f"robots.txt asks for {decision.crawl_delay:g}s between requests; "
+                f"using that instead of --delay {delay:g}."
+            )
+            delay = decision.crawl_delay
+        if robots.last_request_at is not None:
+            # The robots.txt request counts: page 1 keeps the same spacing after it.
+            time.sleep(max(0.0, robots.last_request_at + delay - time.monotonic()))
     db = DatabaseManager()
     scraper = None
     run = ScrapeRunResult(target_url, max_pages, scraper_type.value)
@@ -309,7 +359,7 @@ def scrape(
             market = MockMarket()
             run = market.collect_epoch(0)
         else:
-            adapter = _resolve_adapter(source, recipe)
+            adapter = chosen if chosen is not None else _resolve_adapter(source, recipe)
             progress = Progress(
                 SpinnerColumn(),
                 TextColumn("[progress.description]{task.description}"),
@@ -352,6 +402,7 @@ def scrape(
                     base_url=target_url,
                     adapter=adapter,
                     on_page=on_page,
+                    robots=robots,
                 )
                 scraper.page_budget = page_budget
                 scraper.run_timeout = run_timeout
@@ -390,6 +441,7 @@ def scrape(
                             max_attempts=scraper.max_attempts,
                             deadline=scraper_deadline,
                             on_detail=on_detail,
+                            robots=robots,
                         )
                         run.finished_at = utc_now()
             except KeyboardInterrupt:
@@ -401,6 +453,8 @@ def scrape(
                 run.errors.append(f"{type(exc).__name__}: {exc}")
                 run.finish("collector_error")
 
+        if source != SourceKind.mock:
+            run.configuration["robots_txt"] = robots_record
         _persist_collection(db, run, archive_html=archive_html)
         _publish_collection(db, run, export, dashboard, allow_partial)
     finally:
@@ -805,6 +859,17 @@ def generate_report(
     history_runs: int = typer.Option(
         12, min=1, max=50, help="Number of recent runs to show in the report"
     ),
+    scope: Optional[str] = typer.Option(
+        None,
+        "--scope",
+        help=(
+            "Label shown under the report title, e.g. 'itch.io top sellers, {first} to {last} "
+            "({runs} runs)'. {first}/{last} are the UTC dates of the first and last run shown."
+        ),
+    ),
+    output: Optional[Path] = typer.Option(
+        None, "--output", help="Write the report to this file (overrides --docs)."
+    ),
     open_browser: bool = typer.Option(False, "--open", help="Open the report in your browser"),
 ):
     """Build the offline HTML report from saved data."""
@@ -813,8 +878,11 @@ def generate_report(
     try:
         db.init_db()
         dashboard_path = str(settings.docs_dashboard_html_path) if docs else None
+        if output is not None:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            dashboard_path = str(output)
         out_dash = _generate_pipeline_dashboard(
-            db, dashboard_path, run_id, history_runs=history_runs
+            db, dashboard_path, run_id, history_runs=history_runs, scope=scope
         )
         if open_browser:
             webbrowser.open(Path(out_dash).resolve().as_uri())

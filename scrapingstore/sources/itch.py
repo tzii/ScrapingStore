@@ -1,0 +1,185 @@
+"""itch.io RSS feed adapter: real, changing prices from a store that allows collection.
+
+itch.io publishes every browse page as an RSS feed (for example
+https://itch.io/games/top-sellers.xml, paginated with ?page=N). Each <item> carries the
+game's URL, plain title, current price, currency and, while a sale runs, the discount, the
+full price and when the sale ends. Games are digital, so the feed has no stock field and
+availability is stored as Unknown with that reason.
+
+Permission evidence (checked 2026-12-11): https://itch.io/robots.txt disallows only
+/embed/, /embed-upload/, /search, /checkout/, /game/download/, /bundle/download/,
+/register-for-purchase/ and /email-feedback/; the feeds live under /games/. The terms of
+service (https://itch.io/docs/legal/terms) have no clause on automated access; among
+prohibited conduct, next to privacy rights, they list "Soliciting, harvesting or collecting
+information about others". This adapter keeps game listings only: title, price, genre and
+the game's URL (whose subdomain is the seller's page name), nothing about people.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import xml.etree.ElementTree as ET
+from typing import List, Optional, Union
+from urllib.parse import urlsplit
+
+from scrapingstore import PARSER_VERSION
+from scrapingstore.ledger.models import Product
+from scrapingstore.sources.base import ParsedPrice, default_page_url, parse_price
+from scrapingstore.sources.results import PageResult
+
+DEFAULT_FEED_URL = "https://itch.io/games/top-sellers.xml"
+NO_STOCK_REASON = "digital product; the feed has no stock field"
+
+_BRACKET_TOKEN = re.compile(r"\[([^\[\]]*)\]")
+PLATFORM_TOKENS = frozenset({"Windows", "macOS", "Linux", "Android", "iOS"})
+_DISCOUNT_TOKEN = re.compile(r"^\d{1,3}% Off$", re.IGNORECASE)
+
+
+def _text(item: ET.Element, tag: str) -> Optional[str]:
+    el = item.find(tag)
+    if el is None or el.text is None:
+        return None
+    value = el.text.strip()
+    return value or None
+
+
+def itch_source_id(game_url: str) -> Optional[str]:
+    """Stable id from a game URL: https://creator.itch.io/slug -> creator/slug."""
+    parts = urlsplit(game_url)
+    host = parts.netloc.lower()
+    path = parts.path.strip("/")
+    if not host or not path:
+        return None
+    if host.endswith(".itch.io") and host != "www.itch.io":
+        return f"{host[: -len('.itch.io')]}/{path}"
+    return f"{host}/{path}"
+
+
+def feed_categories(item: ET.Element, plain_title: str, price_raw: Optional[str]) -> List[str]:
+    """Genre tags from the item title, which reads
+    "<plainTitle> [N% Off] [<price> or Free] [<genre>] [<platform>...]".
+
+    The feed has no genre element, so the title's bracket tokens are the only source. The
+    discount and price tokens are dropped, and so are the trailing download-platform tokens.
+    (The <platforms> element cannot be used to count them: browser games list "html" there
+    and still name their download platforms in the title.)
+    """
+    title = _text(item, "title") or ""
+    rest = title[len(plain_title) :] if title.startswith(plain_title) else title
+    tokens = [" ".join(t.split()) for t in _BRACKET_TOKEN.findall(rest)]
+    if tokens and _DISCOUNT_TOKEN.match(tokens[0]):
+        tokens = tokens[1:]
+    if not tokens or tokens[0] not in {price_raw, "Free"}:
+        return []
+    tokens = tokens[1:]
+    while tokens and tokens[-1] in PLATFORM_TOKENS:
+        tokens.pop()
+    return [t for t in tokens if t]
+
+
+_SYMBOLS = {"$": "USD", "€": "EUR", "£": "GBP"}
+
+
+def feed_price(price_raw: Optional[str], currency: str) -> ParsedPrice:
+    """Parse <price> ("$2.99", "15.00€", "£17.50") and check it against <currency>.
+
+    A symbol that names another currency than <currency> is a contradiction, so the price
+    is not used; "CA$5.00" with CAD, for instance, is reported, never read as dollars.
+    """
+    allowed = ("EUR", "USD", "GBP")
+    if not price_raw:
+        return parse_price(None)
+    if not any(sym in price_raw for sym in _SYMBOLS):
+        return parse_price(f"{price_raw} {currency}".strip(), allow_currencies=allowed)
+    parsed = parse_price(price_raw, allow_currencies=allowed)
+    if currency and parsed.currency != currency:
+        return ParsedPrice(None, price_raw, "ambiguous", currency=currency)
+    return parsed
+
+
+def parse_feed_item(item: ET.Element, feed_url: str) -> Product:
+    guid = _text(item, "guid") or _text(item, "link")
+    name = _text(item, "plainTitle")
+    if not name:
+        raise ValueError("missing plainTitle")
+    if not guid:
+        raise ValueError("missing guid and link")
+    price_raw = _text(item, "price")
+    currency = (_text(item, "currency") or "").upper()
+    parsed = feed_price(price_raw, currency)
+    categories = feed_categories(item, name, price_raw)
+    return Product(
+        name=name,
+        price=parsed.value,
+        price_raw=parsed.raw,
+        price_status=parsed.status,
+        currency=parsed.currency,
+        availability="Unknown",
+        availability_raw=None,
+        availability_reason=NO_STOCK_REASON,
+        source_url=feed_url,
+        source_id=itch_source_id(guid),
+        product_url=guid,
+        image_url=_text(item, "imageurl"),
+        category=categories[0] if categories else None,
+        categories=categories or None,
+        parser_version=PARSER_VERSION,
+    )
+
+
+def parse_feed(content: Union[str, bytes], url: str, number: int) -> PageResult:
+    raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
+    result = PageResult(number, url)
+    result.set_raw_html(raw_bytes)
+    root_at = raw_bytes.find(b"<rss")
+    prolog = raw_bytes[: root_at if root_at >= 0 else len(raw_bytes)]
+    if b"<!DOCTYPE" in prolog.upper():
+        # A DTD is the only place entities can be declared; RSS from itch.io has none.
+        result.errors.append("layout_unrecognized: feed declares a DTD; refused")
+        return result
+    try:
+        root = ET.fromstring(raw_bytes)
+    except ET.ParseError as exc:
+        result.errors.append(f"layout_unrecognized: not XML ({exc})")
+        return result
+    channel = root.find("channel") if root.tag == "rss" else None
+    if channel is None:
+        result.errors.append(f"layout_unrecognized: expected <rss><channel>, got <{root.tag}>")
+        return result
+    items = channel.findall("item")
+    if not items:
+        result.status = "empty"
+        result.source_end = True
+        return result
+    for index, item in enumerate(items):
+        try:
+            result.products.append(parse_feed_item(item, url))
+        except (ValueError, TypeError) as exc:
+            result.errors.append(f"item {index + 1}: {exc}")
+            result.rejected_cards += 1
+    result.status = (
+        "partial" if result.errors and result.products else "failed" if result.errors else "success"
+    )
+    evidence = [(p.source_id, p.product_url, p.name, p.price_raw) for p in result.products]
+    if evidence:
+        result.fingerprint = hashlib.sha256(
+            json.dumps(evidence, sort_keys=True).encode()
+        ).hexdigest()
+    return result
+
+
+class ItchFeedAdapter:
+    """Adapter for itch.io browse-page RSS feeds (top sellers, on sale, new and popular)."""
+
+    name = "itch"
+    ready_selector = "rss"
+    empty_text = "No items"
+    default_url = DEFAULT_FEED_URL
+
+    def page_url(self, base_url: str, number: int) -> str:
+        return default_page_url(base_url, number)
+
+    def parse_page(self, content: Union[str, bytes], url: str, number: int) -> PageResult:
+        return parse_feed(content, url, number)

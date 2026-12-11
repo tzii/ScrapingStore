@@ -1,0 +1,143 @@
+name: Collect
+
+# Once a day: collect a real store that changes (itch.io top sellers, via its RSS feeds) and a
+# control that never changes (the Oxylabs sandbox), commit both ledgers to the
+# `collected-data` branch, and build the report from the real runs.
+#
+# Requests carry the project's User-Agent, obey robots.txt (checked before every request) and
+# are spaced at least 1.5 s apart.
+
+on:
+  schedule:
+    - cron: "23 7 * * *" # 07:23 UTC daily, off the hour
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      site: ${{ steps.site.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install ScrapingStore
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+
+      - name: Check out the collected-data branch
+        run: |
+          if git ls-remote --exit-code --heads origin collected-data >/dev/null; then
+            git fetch --no-tags --depth=1 origin collected-data
+            git worktree add -B collected-data collected FETCH_HEAD
+          else
+            git worktree add --orphan -b collected-data collected
+          fi
+
+      - name: Collect itch.io top sellers (feed pages 1-2)
+        id: itch
+        continue-on-error: true
+        env:
+          SCRAPINGSTORE_HOME: ${{ github.workspace }}/collected/itch
+        run: |
+          set +e
+          scrapingstore scrape --source itch --type static --pages 2 --delay 2 \
+            --no-dashboard --no-export
+          scrape=$?
+          python scripts/export_raw_pages.py --db collected/itch/data/products.db \
+            --out collected/itch/raw --name top-sellers --ext xml
+          {
+            echo "## itch.io: changes since the previous run"
+            echo '```'
+            scrapingstore diff @prev @latest 2>&1 || echo "(no earlier run to compare with)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $scrape
+
+      - name: Sandbox control (a static store must show no changes)
+        id: sandbox
+        continue-on-error: true
+        env:
+          SCRAPINGSTORE_HOME: ${{ github.workspace }}/collected/sandbox
+        run: |
+          set +e
+          # The control keeps observations only: the sandbox's HTML differs byte for byte on
+          # every fetch (an injected analytics beacon), so archiving it would grow git ~1 MB
+          # a day without adding evidence.
+          scrapingstore scrape --type static --pages 2 --delay 1.5 --stock-from-details \
+            --no-archive-html --no-dashboard --no-export
+          scrape=$?
+          python scripts/sandbox_control.py --db collected/sandbox/data/products.db \
+            --summary "$GITHUB_STEP_SUMMARY"
+          control=$?
+          exit $(( scrape || control ))
+
+      - name: Save the collected data
+        if: ${{ !cancelled() }}
+        working-directory: collected
+        run: |
+          cp ../.github/collected-data/README.md README.md
+          cp ../.github/collected-data/.gitattributes .gitattributes
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing new to save."
+          else
+            git commit -q -m "Collect $(date -u +%Y-%m-%dT%H:%MZ)" \
+              -m "itch: ${{ steps.itch.outcome }}; sandbox control: ${{ steps.sandbox.outcome }}"
+            git push origin collected-data
+          fi
+
+      - name: Build the report from the real runs
+        id: site
+        if: ${{ !cancelled() }}
+        env:
+          SCRAPINGSTORE_HOME: ${{ github.workspace }}/collected/itch
+        run: |
+          scrapingstore generate-report --history-runs 30 --output site/index.html \
+            --scope "itch.io top sellers (feed pages 1-2), collected daily from {first} to {last} (UTC); runs shown: {runs}"
+          # MockMarket stays available as the offline demo, clearly separate.
+          mkdir -p site/demo
+          cp docs/index.html site/demo/index.html
+          echo "ready=yes" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the report as a Pages artifact
+        if: ${{ !cancelled() && steps.site.outputs.ready == 'yes' }}
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/
+
+      - name: Fail if the collection or the control failed
+        if: ${{ steps.itch.outcome == 'failure' || steps.sandbox.outcome == 'failure' }}
+        run: |
+          echo "itch: ${{ steps.itch.outcome }}; sandbox control: ${{ steps.sandbox.outcome }}"
+          exit 1
+
+  deploy-pages:
+    # Off until the repository's Pages source is set to "GitHub Actions" and the variable
+    # PAGES_FROM_ACTIONS is set to true. Until then Pages keeps serving main:/docs.
+    needs: collect
+    if: ${{ !cancelled() && needs.collect.outputs.site == 'yes' && vars.PAGES_FROM_ACTIONS == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

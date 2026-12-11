@@ -12,6 +12,7 @@ from scrapingstore.ledger.database import HISTORY_VERSION, DatabaseManager
 from scrapingstore.ledger.models import Product
 from scrapingstore.sources.base import SourceAdapter
 from scrapingstore.sources.oxylabs import OxylabsAdapter
+from scrapingstore.sources.registry import adapter_for_source
 from scrapingstore.sources.results import (
     PageResult,
     ScrapeRunResult,
@@ -29,12 +30,16 @@ class ArchiveTransport:
 
     def __init__(self, db: DatabaseManager, adapter: Optional[SourceAdapter] = None):
         self.db = db
+        self._explicit_adapter = adapter
         self.adapter: SourceAdapter = adapter or OxylabsAdapter()
 
     def replay(self, run_id: str) -> ScrapeRunResult:
         manifest = self.db.get_run(run_id)
         if manifest is None:
             raise ValueError(f"Collection run {run_id!r} was not found")
+        if self._explicit_adapter is None:
+            # Read the archive with the parser of the source that collected it.
+            self.adapter = adapter_for_source(manifest.get("source_name"))
         page_records = self.db.get_run_pages(run_id)
         if not page_records:
             raise ValueError(f"Collection run {run_id!r} has no archived page records to reparse")
@@ -100,7 +105,7 @@ class ArchiveTransport:
         recorded: Dict[str, Dict[str, Any]] = {}
         for entry in section.get("pages", []):
             url = str(entry.get("url") or "")
-            if url and url not in recorded and entry.get("status") != "skipped":
+            if url and url not in recorded:
                 recorded[url] = entry
         can_parse = supports_detail_stock(self.adapter)
 
@@ -116,6 +121,11 @@ class ArchiveTransport:
                 attempts=int(entry.get("attempts") or 0),
                 elapsed_ms=0.0,
             )
+            if entry.get("status") == "skipped":
+                outcome.skipped = True
+                outcome.errors = [str(e) for e in entry.get("errors") or []]
+                outcome.reason = entry.get("failure_reason")
+                return outcome
             if entry.get("status") != "success":
                 outcome.errors = [str(e) for e in entry.get("errors") or []] or ["no response"]
                 outcome.reason = entry.get("failure_reason")
