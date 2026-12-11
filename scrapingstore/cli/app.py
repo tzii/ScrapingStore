@@ -42,7 +42,11 @@ from scrapingstore.sources.results import (
 from scrapingstore.transport.archive import reparse_run
 from scrapingstore.transport.browser import BrowserScraper
 from scrapingstore.transport.collector import AutoScraper, BaseScraper
-from scrapingstore.transport.details import collect_detail_stock, supports_detail_stock
+from scrapingstore.transport.details import (
+    collect_detail_stock,
+    detail_page_count,
+    supports_detail_stock,
+)
 from scrapingstore.transport.http import StaticScraper
 from scrapingstore.transport.rate_limit import check_robots_txt
 
@@ -360,7 +364,7 @@ def scrape(
                     run = scraper.scrape(max_pages=max_pages)
                     if stock_from_details and run.status not in ("failed", "cancelled"):
                         detail_task = progress.add_task(
-                            "Reading stock from product pages...", total=len(run.products)
+                            "Reading stock from product pages...", total=detail_page_count(run)
                         )
 
                         def on_detail(
