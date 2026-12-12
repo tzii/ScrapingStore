@@ -138,3 +138,47 @@ def test_listing_stock_matches_ground_truth(parsed):
 )
 def test_listing_categories_match_ground_truth_as_sets(parsed):
     _compare(parsed, "categories")
+
+
+def test_the_fixture_download_does_not_follow_redirects(monkeypatch):
+    """Fourth review: a 302 was saved and logged as the original URL with the target's bytes."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from scripts.sandbox_fixtures import Fetcher
+
+    arrived: List[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            arrived.append(self.path)
+            if self.path == "/source":
+                self.send_response(302)
+                self.send_header("Location", "/destination")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = b"<html>page</html>"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.delenv(name, raising=False)  # no proxy between the client and 127.0.0.1
+        fetcher = Fetcher("test-agent", min_interval=0)
+        with pytest.raises(SystemExit, match=f"HTTP 302 redirect to {base}/destination; not saved"):
+            fetcher.get(f"{base}/source")
+        assert arrived == ["/source"] and fetcher.log == []
+        assert fetcher.get(f"{base}/page") == b"<html>page</html>"
+        assert [entry["url"] for entry in fetcher.log] == [f"{base}/page"]
+    finally:
+        server.shutdown()
+        server.server_close()

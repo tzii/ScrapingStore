@@ -7,7 +7,8 @@ Run from the repository root:
     python scripts/sandbox_fixtures.py [--out tests/fixtures/oxylabs_sandbox]
 
 Requests are sent one at a time, at least MIN_INTERVAL seconds apart (measured between
-request starts), with the project's User-Agent.
+request starts), with the project's User-Agent. Redirects are not followed: a page that
+moved stops the download, so every saved file is the response to the URL logged for it.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ import json
 import re
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -60,12 +63,18 @@ class _CardLinks(HTMLParser):
             self.ids.append(match.group(1))
 
 
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        return None  # urllib then raises HTTPError for the 3xx instead of following it
+
+
 class Fetcher:
     def __init__(self, user_agent: str, min_interval: float = MIN_INTERVAL) -> None:
         self.user_agent = user_agent
         self.min_interval = min_interval
         self._last_start: float | None = None
         self.log: list[dict[str, object]] = []
+        self._opener = urllib.request.build_opener(_RefuseRedirects)
 
     def get(self, url: str) -> bytes:
         if self._last_start is not None:
@@ -75,10 +84,15 @@ class Fetcher:
         self._last_start = time.monotonic()
         started_at = datetime.now(timezone.utc)
         request = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = response.read()
-            status = response.status
-            headers = response.headers
+        try:
+            with self._opener.open(request, timeout=30) as response:
+                body = response.read()
+                status = response.status
+                headers = response.headers
+        except urllib.error.HTTPError as error:
+            target = error.headers.get("Location") if error.headers else None
+            moved = f" redirect to {urllib.parse.urljoin(url, target)}" if target else ""
+            raise SystemExit(f"{url}: HTTP {error.code}{moved}; not saved") from None
         if status != 200:
             raise SystemExit(f"{url}: HTTP {status}")
         self.log.append(
