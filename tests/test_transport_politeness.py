@@ -668,3 +668,20 @@ def test_a_thread_waits_for_the_browser_s_request_in_flight():
         pacer.release_async()
 
     asyncio.run(main())
+
+
+def test_a_response_whose_body_is_already_in_memory_is_used_as_it_is():
+    """A requests.Response built without a connection (as mocks and wrappers build them) has
+    no stream to read; reading the body piece by piece failed on it."""
+    import requests
+
+    from scrapingstore.transport.bounded import get_within
+
+    class Session:
+        def get(self, url: str, **kwargs: Any) -> requests.Response:
+            response = requests.Response()
+            response.status_code, response._content = 200, b"<rss></rss>"
+            return response
+
+    response, body = get_within(Session(), "https://example.test/feed.xml", 5)
+    assert (response.status_code, body) == (200, b"<rss></rss>")

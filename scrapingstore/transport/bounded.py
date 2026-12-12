@@ -35,13 +35,14 @@ def get_within(
     body). `on_headers(response)` runs as soon as the headers are in. Raises ResponseTooSlow
     when the body is still arriving at the limit (a stall after the last chunk is bounded by
     the read timeout, which is `timeout` too). With `max_bytes`, reading stops there.
-    Test doubles that are not requests.Response objects are read from `.content`."""
+    A body already in memory (a requests.Response built without a connection, or a test
+    double that is not a requests.Response) is used as it is."""
     until = time.monotonic() + timeout
     response = session.get(url, timeout=timeout, stream=True, **kwargs)
     try:
         if on_headers is not None:
             on_headers(response)
-        if not isinstance(response, requests.Response):
+        if not isinstance(response, requests.Response) or response._content is not False:
             return response, response.content
         chunks = []
         size = 0
@@ -57,7 +58,7 @@ def get_within(
         return response, b"".join(chunks)
     finally:
         close = getattr(response, "close", None)
-        if callable(close):
+        if callable(close) and getattr(response, "raw", True) is not None:  # no connection
             close()
 
 
