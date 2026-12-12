@@ -479,6 +479,31 @@ def test_cancelling_auto_mode_saves_the_pages_it_collected(site, tmp_path, monke
     assert (saved[0]["pages_attempted"], saved[0]["products_accepted"]) == (2, 1)
 
 
+def test_cancelling_the_auto_probe_keeps_the_requested_scope(site, tmp_path, monkeypatch):
+    """Sixth review: interrupting the first page of --type auto --pages 2 saved a run whose
+    scope was the probe's "first 1 pages"."""
+    import json
+
+    site.routes["/products"] = listing
+    _no_proxy_sessions(monkeypatch)
+
+    def interrupt(self: StaticScraper, number: int, *args: Any, **kwargs: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(StaticScraper, "_get_page", interrupt)
+    monkeypatch.setenv("RESPECT_ROBOTS", "0")
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    result = CliRunner().invoke(
+        app,
+        ["scrape", "--url", site.url("/products"), "--type", "auto", "--pages", "2"]
+        + ["--delay", "0", "--no-dashboard", "--no-export"],
+    )
+    assert result.exit_code != 0
+    saved = [json.loads(f.read_text("utf-8")) for f in (tmp_path / "data" / "runs").glob("*.json")]
+    assert [m["status"] for m in saved] == ["cancelled"]
+    assert saved[0]["scope"] == {"requested_pages": 2, "description": "first 2 pages"}
+
+
 # --- Sixth review: the deadline covers the whole response, and a broken body keeps its
 # Retry-After ---
 

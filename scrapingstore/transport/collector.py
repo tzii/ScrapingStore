@@ -157,7 +157,14 @@ class AutoScraper(BaseScraper):
         static.run_deadline = deadline
         self._active = static
         try:
-            probe = static.scrape(max_pages=1 if (max_pages or 2) > 1 else max_pages)
+            try:
+                probe = static.scrape(max_pages=1 if (max_pages or 2) > 1 else max_pages)
+            except BaseException:
+                # Cancelled or failed during the probe: what it collected is saved as the
+                # run, so give it the run's scope, not the probe's one page.
+                if static.last_run is not None:
+                    static.last_run.requested_pages = max_pages
+                raise
             needs_browser = probe.status == "failed" and any(
                 "layout_unrecognized" in err for page in probe.pages for err in page.errors
             )
