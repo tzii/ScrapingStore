@@ -65,6 +65,16 @@ def test_price_contract(raw, expected, status):
         ("Add to cart", "Unknown"),
         ("In stock and out of stock", "Unknown"),
         ("In Stock", "In Stock"),
+        ("Only 3 left in stock", "In Stock"),
+        # Negated, future and notification phrases are not "in stock" (fifth review).
+        ("No longer in stock", "Out of Stock"),
+        ("Not currently in stock", "Out of Stock"),
+        ("Isn't in stock", "Out of Stock"),
+        ("Notify me when back in stock", "Unknown"),
+        ("In stock soon", "Unknown"),
+        ("Will be in stock on 3 March", "Unknown"),
+        ("Out of stock. Notify me when back in stock", "Out of Stock"),
+        ("In Stock. Notify me when back in stock", "Unknown"),
     ],
 )
 def test_availability_conflicts(raw, expected):
@@ -131,6 +141,23 @@ def test_weak_identity_collisions_preserved_and_strong_conflicts_reported():
     warnings = []
     assert len(clean_products(strong, warnings)) == 1
     assert "Conflicting observations" in warnings[0]
+
+
+def test_a_duplicate_card_with_other_categories_is_a_conflict():
+    """Fifth review: a repeated card whose second tag differed was dropped silently."""
+    tagged = [
+        Product(name="Same", source_id="1", categories=tags, source_url="https://source.test")
+        for tags in (["Action", "Fantasy"], ["Action", "Something else"])
+    ]
+    warnings: list[str] = []
+    assert len(clean_products(tagged, warnings)) == 1
+    assert "Conflicting observations" in warnings[0]
+    reordered = [
+        Product(name="Same", source_id="1", categories=tags, source_url="https://source.test")
+        for tags in (["Action", "Fantasy"], ["Fantasy", "Action"])
+    ]
+    warnings = []
+    assert len(clean_products(reordered, warnings)) == 1 and warnings == []
 
 
 def test_null_and_free_prices_round_trip_and_statistics(db_manager, tmp_path):

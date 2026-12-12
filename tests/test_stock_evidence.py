@@ -739,3 +739,60 @@ def test_primary_category_is_the_first_normalized_tag():
     assert product.category == "Action Adventure"
     legacy = Product(name="X", source_url=LISTING, category="Action")
     assert legacy.category == "Action" and legacy.categories is None
+
+
+@pytest.mark.parametrize(
+    "signals",
+    [
+        '<span class="availability" data-availability="InStock">Out of Stock</span>',
+        '<span class="availability" itemprop="availability" content="OutOfStock">In Stock</span>',
+    ],
+)
+def test_a_machine_value_and_the_text_shown_beside_it_must_agree(signals):
+    """Fifth review: data-availability="InStock" on an element that shows "Out of Stock"
+    was saved as In Stock, because the attribute stood in for the element's text."""
+    product = _card(f"<h4>Game</h4>{signals}")
+    assert product.availability == "Unknown"
+    assert product.availability_reason == "conflicting availability signals"
+
+
+def test_the_product_is_the_one_the_shown_title_links_to():
+    """Fifth review: a hidden header link to /products/99 placed before the shown title's
+    link to /products/1 gave the shown name the wrong product."""
+    product = _card(
+        '<a class="card-header" hidden href="/products/99"><h4>Other</h4></a>'
+        '<a class="card-header" href="/products/1"><h4>Shown</h4></a>'
+    )
+    assert (product.name, product.product_url) == (
+        "Shown",
+        "https://sandbox.oxylabs.io/products/1",
+    )
+    # With no link around the title, only a rendered header link counts...
+    product = _card(
+        '<a class="card-header" style="display:none" href="/products/99"></a>'
+        '<h4>Shown</h4><a class="card-header" href="/products/1">More</a>'
+    )
+    assert product.product_url == "https://sandbox.oxylabs.io/products/1"
+    # ...and two that disagree do not pick one.
+    with pytest.raises(ValueError, match="more than one product"):
+        _card(
+            '<h4>Shown</h4><a class="card-header" href="/products/1">A</a>'
+            '<a class="card-header" href="/products/2">B</a>'
+        )
+
+
+@pytest.mark.parametrize(
+    ("text", "og", "availability"),
+    [
+        ("No longer in stock", "InStock", "Unknown"),
+        ("Not currently in stock", "InStock", "Unknown"),
+        ("Notify me when back in stock", "InStock", "Unknown"),
+        ("No longer in stock", "OutOfStock", "Out of Stock"),
+    ],
+)
+def test_negated_and_conditional_text_does_not_confirm_in_stock(text, og, availability):
+    """Fifth review: "No longer in stock" and similar confirmed og:availability=InStock."""
+    page = _detail_page(f'<p class="availability">{text}</p>').replace(
+        b'content="InStock"', f'content="{og}"'.encode()
+    )
+    assert OxylabsAdapter().parse_detail_availability(page).availability == availability

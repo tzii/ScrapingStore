@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
-- **Stock is no longer guessed from "Add to Basket".** The sandbox shows that button on every card, so 3.0 saved every listed product as In Stock: 32 of 64 were wrong on pages 1-2 (16 of 32 on page 1). Listing cards without a stock field now save `Unknown` with the reason, and button text is never read as stock. Names and stock text on a card are read only from what the markup shows (the first shown title names the product), and when a card states stock more than once every statement must agree, or stock is `Unknown`.
+- **Stock is no longer guessed from "Add to Basket".** The sandbox shows that button on every card, so 3.0 saved every listed product as In Stock: 32 of 64 were wrong on pages 1-2 (16 of 32 on page 1). Listing cards without a stock field now save `Unknown` with the reason, and button text is never read as stock. Names and stock text on a card are read only from what the markup shows (the first shown title names the product, and the link around that title identifies it), and every stock statement on a card must agree, or stock is `Unknown`: a machine-readable value such as `data-availability` counts separately from the text the same element shows. Negated and conditional phrases ("No longer in stock", "Not currently in stock", "Notify me when back in stock", "In stock soon") are never read as In Stock.
 - **Categories are kept as a list.** 3.0 joined a card's tags into one string (`Action Platformer 3D`), matching 0 of 64 products. Products and observations now store every tag in `categories` (a JSON column, added to existing databases automatically); `category` is the first tag.
 
 ### Added
@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file.
 - `--no-archive-html` keeps each page's checksum (`content_sha256`) but no archive reference, and the ledger refuses to save a reference to HTML it does not hold, or a manifest whose checksums disagree: a page's `content_sha256` and archive reference must match each other and the HTML saved for it, and each detail page's HTML is checked against that page's own entry.
 - Parser version 3.1. The quality gate compares stock coverage only with earlier runs that read stock the same way (same parser version and stock source), so the stock change above is not reported as selector drift; price, image and identity coverage still use every earlier complete run.
 - `diff` reports a change of category tags (any tag added or removed); runs saved before every tag was kept are compared on their one category.
+- A product repeated within a run with different category tags is reported as conflicting (the run is partial), like a repeat with a different price or stock.
 - `smells` also flags stock taken from purchase text joined with other controls (`Add to Basket View details`).
 
 ## [3.0.0] - 2026-11-25

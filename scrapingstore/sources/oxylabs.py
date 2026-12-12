@@ -114,7 +114,18 @@ def parse_card(card: Tag, listing_url: str) -> Product:
         raise ValueError("missing product title")
     title, name = shown_titles[0]
     price = extract_price(card)
-    link = card.select_one("a.card-header[href]") or title.find_parent("a", href=True)
+    # The product is the one the shown title links to; a header link counts only when the
+    # title has none, and only if it is rendered and the card has no other.
+    link = title.find_parent("a", href=True) or title.find("a", href=True)
+    if link is None:
+        headers = {
+            str(a["href"]).strip(): a
+            for a in card.select("a.card-header[href]")
+            if _rendered(a) and str(a["href"]).strip()
+        }
+        if len(headers) > 1:
+            raise ValueError("card links to more than one product")
+        link = next(iter(headers.values()), None)
     product_url = None
     source_id = card.get("data-product-id")
     if link and link.get("href"):
@@ -127,13 +138,14 @@ def parse_card(card: Tag, listing_url: str) -> Product:
             if parsed.query:
                 source_id = None
 
-    # Machine-readable values are read as given; text counts only where it is shown. Every
-    # stock signal on the card must agree.
-    stated = [
-        str(el.get("data-availability") or el.get("content") or "")
-        or (_visible_text(el) if _rendered(el) else "")
-        for el in card.select("[data-availability], .availability, [itemprop='availability']")
-    ]
+    # Machine-readable values are read as given; text counts only where it is shown. Each is
+    # a signal of its own (an element's data-availability does not stand in for the text it
+    # shows), and every stock signal on the card must agree.
+    stated: List[str] = []
+    for el in card.select("[data-availability], .availability, [itemprop='availability']"):
+        stated.extend(str(el.get(attr) or "").strip() for attr in ("data-availability", "content"))
+        if _rendered(el):
+            stated.append(_visible_text(el))
     values = list(dict.fromkeys(value for value in stated if value))
     raw_availability = "; ".join(values)
     if values:
