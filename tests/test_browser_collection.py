@@ -154,8 +154,10 @@ def test_waiting_for_the_request_slot_does_not_use_the_navigation_timeout(site):
 
 
 def test_retry_after_holds_back_the_next_page_when_there_is_no_retry(site):
+    # Pages render concurrently and either may be requested first: the first request to
+    # arrive is the one throttled, and the other must wait out its Retry-After.
     def respond(path: str, count: int) -> Reply:
-        if page_number(path) == 1:
+        if len(site.arrivals) == 1:
             return 429, {"Retry-After": "1"}, b"slow down"
         return html(f"<body>{card_html(identity=str(page_number(path)))}</body>")
 
@@ -164,8 +166,8 @@ def test_retry_after_holds_back_the_next_page_when_there_is_no_retry(site):
         site.url("/products"), delay=0, concurrency=3, max_attempts=1, timeout=5
     )
     run = scraper.scrape(max_pages=2)
-    assert [p.http_status for p in run.pages] == [429, 200]
-    assert site.paths() == ["/products", "/products?page=2"]
+    assert sorted(p.http_status for p in run.pages) == [200, 429]
+    assert sorted(site.paths()) == ["/products", "/products?page=2"]
     assert site.gaps()[0] >= 1.0
 
 
