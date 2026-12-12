@@ -2,6 +2,9 @@
 Shared test fixtures for ScrapingStore test suite.
 """
 
+import os
+from pathlib import Path
+
 import pytest
 
 from database import DatabaseManager
@@ -28,6 +31,52 @@ SAMPLE_HTML = """
     </body>
 </html>
 """
+
+REPO_RUNS_DIR = Path(__file__).resolve().parents[1] / "data" / "runs"
+_RUNS_AT_START = pytest.StashKey[set]()
+
+
+def _run_files() -> set[str]:
+    return {p.name for p in REPO_RUNS_DIR.iterdir()} if REPO_RUNS_DIR.is_dir() else set()
+
+
+def _parallel_worker() -> bool:
+    """True inside a pytest-xdist worker, where other tests may write at the same time."""
+    return bool(os.environ.get("PYTEST_XDIST_WORKER"))
+
+
+@pytest.fixture(autouse=True)
+def _keep_repo_data_runs_untouched():
+    """Fail the test that writes run manifests into the checkout's data/runs.
+
+    Only when tests run one at a time: with parallel workers a write cannot be pinned on
+    one test, so the suite-level check in pytest_sessionfinish reports it instead.
+    """
+    if _parallel_worker():
+        yield
+        return
+    before = _run_files()
+    yield
+    added = sorted(_run_files() - before)
+    assert not added, f"test wrote {len(added)} file(s) into {REPO_RUNS_DIR}: {added}"
+
+
+def pytest_sessionstart(session):
+    session.config.stash[_RUNS_AT_START] = _run_files()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Fail the whole run if any test, in any worker, left files in data/runs."""
+    if _parallel_worker() or _RUNS_AT_START not in session.config.stash:
+        return
+    added = sorted(_run_files() - session.config.stash[_RUNS_AT_START])
+    if added:
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        message = f"the test run wrote {len(added)} file(s) into {REPO_RUNS_DIR}: {added}"
+        if reporter is not None:
+            reporter.write_line(f"ERROR: {message}", red=True)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
 
 EMPTY_HTML = '<html><body><p data-empty="true">No products</p></body></html>'
 
@@ -87,5 +136,5 @@ def pytest_addoption(parser):
         "--run-browser",
         action="store_true",
         default=False,
-        help="Run dashboard browser tests (requires npm ci and Playwright Chromium).",
+        help="Run report browser tests (requires Playwright Chromium).",
     )

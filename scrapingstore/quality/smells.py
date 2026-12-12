@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
 from scrapingstore.ledger.models import Product
+from scrapingstore.sources.base import PURCHASE_PHRASE, availability_signal
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,42 @@ def detect_smells(
                     )
                 )
 
+    # 2b. Stock read from purchase-button text (ScrapingStore <= 3.0 on listing cards)
+    known_stock = [
+        r
+        for r in rows
+        if str(r.get("availability") or "").strip().casefold() in ("in stock", "out of stock")
+    ]
+    # Button-derived: the raw evidence names a purchase control ("Add to Basket", possibly
+    # joined with other control text such as "View details") and, read today, states no
+    # stock of its own. "Currently unavailable. Add to basket" is explicit, so it is not.
+    from_buttons = [
+        r
+        for r in known_stock
+        if PURCHASE_PHRASE.search(str(r.get("availability_raw") or ""))
+        and availability_signal(str(r.get("availability_raw") or ""))[0] == "Unknown"
+    ]
+    if known_stock and len(from_buttons) / len(known_stock) > 0.5:
+        share = len(from_buttons) / len(known_stock)
+        example = " ".join(str(from_buttons[0].get("availability_raw")).split())
+        smells.append(
+            DataSmell(
+                code="stock_from_button_text",
+                severity="warn",
+                title="Stock read from button text",
+                metric=f"{share:.0%}",
+                detail=(
+                    f"{len(from_buttons):,} of {len(known_stock):,} stock values were taken from "
+                    f"purchase-button text such as {example!r}. Stores show that button whether "
+                    "or not an item is in stock, so these values are not evidence of stock."
+                ),
+                remediation=(
+                    "Run `scrapingstore reparse <run> --apply` to re-read the archived HTML "
+                    "(stock becomes Unknown), or collect again with `--stock-from-details`."
+                ),
+            )
+        )
+
     # 3. Missing / unparseable prices
     missing_prices = sum(1 for r in rows if r.get("price") is None)
     if missing_prices > 0:
@@ -179,9 +216,7 @@ def detect_smells(
             )
 
     # 6. Legacy or weak identity dominance
-    weak_or_legacy = sum(
-        1 for r in rows if r.get("identity_kind") not in ("native", "url")
-    )
+    weak_or_legacy = sum(1 for r in rows if r.get("identity_kind") not in ("native", "url"))
     if weak_or_legacy > 0 and weak_or_legacy / n >= 0.5:
         smells.append(
             DataSmell(

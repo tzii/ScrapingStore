@@ -1,0 +1,3 @@
+# Raw HTTP fixtures: keep the bytes exactly as downloaded
+tests/fixtures/oxylabs_sandbox/listing/** -text
+tests/fixtures/oxylabs_sandbox/products/** -text

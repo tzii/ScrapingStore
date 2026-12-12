@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import webbrowser
 from enum import Enum
 from pathlib import Path
@@ -16,12 +17,12 @@ from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
-from scrapingstore import __version__
+from scrapingstore import PARSER_VERSION, __version__
 from scrapingstore.analytics.comparison import compare_observations, format_diff_summary
 from scrapingstore.cli.server import serve_report
 from scrapingstore.cli.tui import run_tui
 from scrapingstore.config import get_settings
-from scrapingstore.io_utils import atomic_write_text
+from scrapingstore.io_utils import atomic_write_text, utc_now
 from scrapingstore.ledger.database import HISTORY_VERSION, DatabaseManager
 from scrapingstore.logger import get_logger, setup_logger
 from scrapingstore.quality.gates import evaluate_quality_gate
@@ -32,10 +33,20 @@ from scrapingstore.sources.base import SourceAdapter
 from scrapingstore.sources.mock_market import MockMarket
 from scrapingstore.sources.oxylabs import OxylabsAdapter
 from scrapingstore.sources.recipe import JsonLdAdapter, RecipeAdapter
-from scrapingstore.sources.results import PageResult, ScrapeRunResult, clean_products
+from scrapingstore.sources.results import (
+    DetailPageResult,
+    PageResult,
+    ScrapeRunResult,
+    clean_products,
+)
 from scrapingstore.transport.archive import reparse_run
 from scrapingstore.transport.browser import BrowserScraper
 from scrapingstore.transport.collector import AutoScraper, BaseScraper
+from scrapingstore.transport.details import (
+    collect_detail_stock,
+    detail_page_count,
+    supports_detail_stock,
+)
 from scrapingstore.transport.http import StaticScraper
 from scrapingstore.transport.rate_limit import check_robots_txt
 
@@ -87,18 +98,20 @@ def _create_scraper(
 
 def _diagnose_errors(run: ScrapeRunResult) -> list[str]:
     hints: list[str] = []
-    all_errors = list(run.errors) + [
-        err for page in run.pages for err in page.errors
-    ]
+    all_errors = list(run.errors) + [err for page in run.pages for err in page.errors]
     joined = " ".join(all_errors).lower()
     if "executable doesn't exist" in joined or "setup_or_browser_error" in run.stop_reason:
         hints.append("Chromium missing? Run: playwright install chromium (or use --type static)")
     if "http 403" in joined or "http 401" in joined:
         hints.append("Access denied (401/403). Check robots.txt and USER_AGENT in .env.")
     if "http 429" in joined:
-        hints.append("Rate limited (HTTP 429). Increase --delay and verify Crawl-delay via `scrapingstore doctor`.")
+        hints.append(
+            "Rate limited (HTTP 429). Increase --delay and verify Crawl-delay via `scrapingstore doctor`."
+        )
     if "layout_unrecognized" in joined:
-        hints.append("No product cards matched. Try --type browser or run `scrapingstore doctor --probe`.")
+        hints.append(
+            "No product cards matched. Try --type browser or run `scrapingstore doctor --probe`."
+        )
     if run.degraded_reasons:
         hints.append("Quality gate flagged parser drift: " + "; ".join(run.degraded_reasons))
     return hints
@@ -141,10 +154,18 @@ def _persist_collection(
 
     # Quality gate check against prior complete runs
     prior = db.list_runs(limit=10)
-    gate = evaluate_quality_gate(products, prior_runs=prior)
+    gate = evaluate_quality_gate(
+        products,
+        prior_runs=prior,
+        parser_version=PARSER_VERSION,
+        stock_source=str(run.configuration.get("stock_source", "listing")),
+    )
     run.quality_gate = gate
     if not gate["passed"]:
         run.degraded_reasons.extend(gate["reasons"])
+
+    for detail in run.detail_pages:
+        detail.archived = archive_html
 
     persistence_error = None
     try:
@@ -154,6 +175,7 @@ def _persist_collection(
             products,
             manifest,
             raw_pages=run.raw_pages if archive_html else None,
+            extra_blobs=run.raw_detail_pages if archive_html else None,
         )
     except Exception as exc:
         persistence_error = exc
@@ -203,9 +225,7 @@ def _publish_collection(
         if dashboard:
             _generate_pipeline_dashboard(db)
     elif export or dashboard:
-        typer.echo(
-            "Automatic publication skipped. Partial/degraded runs require --allow-partial."
-        )
+        typer.echo("Automatic publication skipped. Partial/degraded runs require --allow-partial.")
     if run.status == "partial":
         raise typer.Exit(code=2)
     if run.status == "degraded":
@@ -246,14 +266,10 @@ def scrape(
         "--recipe",
         help="Path to a declarative TOML store recipe",
     ),
-    url: Optional[str] = typer.Option(
-        None, "--url", help="Override target base URL"
-    ),
+    url: Optional[str] = typer.Option(None, "--url", help="Override target base URL"),
     pages: Optional[int] = typer.Option(10, min=1, help="Max pages to scrape"),
     all_pages: bool = typer.Option(False, "--all", help="Scrape all available pages"),
-    delay: float = typer.Option(
-        1.0, min=0.0, help="Per-host spacing delay in seconds"
-    ),
+    delay: float = typer.Option(1.0, min=0.0, help="Per-host spacing delay in seconds"),
     export: bool = typer.Option(True, help="Export to Power BI CSV after scraping"),
     dashboard: bool = typer.Option(True, help="Build the HTML report after scraping"),
     allow_partial: bool = typer.Option(
@@ -265,15 +281,28 @@ def scrape(
     json_progress: bool = typer.Option(
         False, "--json-progress", help="Stream per-page progress as NDJSON to stdout"
     ),
-    page_budget: int = typer.Option(
-        200, min=1, help="Hard page budget, including --all"
-    ),
+    page_budget: int = typer.Option(200, min=1, help="Hard page budget, including --all"),
     run_timeout: float = typer.Option(1800, min=1, help="Run deadline in seconds"),
+    stock_from_details: bool = typer.Option(
+        False,
+        "--stock-from-details",
+        help=(
+            "Read stock from each product's detail page (one extra request per product, "
+            "spaced by --delay). Without it, stock the listing does not show is saved as Unknown."
+        ),
+    ),
 ):
     """Collect product pages, check the result, save the run and build the report."""
     max_pages = None if all_pages else pages
     settings = get_settings()
     target_url = url or settings.base_url
+    if stock_from_details and (
+        source == SourceKind.mock or not supports_detail_stock(_resolve_adapter(source, recipe))
+    ):
+        raise typer.BadParameter(
+            "--stock-from-details needs a source with a detail-page parser (oxylabs)",
+            param_hint="--stock-from-details",
+        )
     db = DatabaseManager()
     scraper = None
     run = ScrapeRunResult(target_url, max_pages, scraper_type.value)
@@ -330,8 +359,43 @@ def scrape(
                 )
                 scraper.page_budget = page_budget
                 scraper.run_timeout = run_timeout
+                scraper_deadline = time.monotonic() + run_timeout
                 with progress:
                     run = scraper.scrape(max_pages=max_pages)
+                    if stock_from_details and run.status not in ("failed", "cancelled"):
+                        detail_task = progress.add_task(
+                            "Reading stock from product pages...", total=detail_page_count(run)
+                        )
+
+                        def on_detail(
+                            detail: DetailPageResult, active_run: ScrapeRunResult
+                        ) -> None:
+                            if json_progress:
+                                typer.echo(
+                                    json.dumps(
+                                        {
+                                            "event": "detail",
+                                            "run_id": active_run.short_id,
+                                            "url": detail.url,
+                                            "status": detail.status,
+                                            "availability": detail.availability,
+                                            "elapsed_ms": detail.elapsed_ms,
+                                        }
+                                    )
+                                )
+                            else:
+                                progress.update(detail_task, advance=1)
+
+                        collect_detail_stock(
+                            run,
+                            adapter,
+                            delay=delay,
+                            timeout=scraper.timeout,
+                            max_attempts=scraper.max_attempts,
+                            deadline=scraper_deadline,
+                            on_detail=on_detail,
+                        )
+                        run.finished_at = utc_now()
             except KeyboardInterrupt:
                 run = (scraper.last_run if scraper else None) or run
                 run.errors.append("Collection cancelled by user")
@@ -354,12 +418,8 @@ def scrape(
 @app.command()
 def demo(
     epochs: int = typer.Option(5, min=2, max=5, help="Number of simulated epochs (2-5)"),
-    docs: bool = typer.Option(
-        False, "--docs", help="Write the report to docs/ instead of data/"
-    ),
-    open_browser: bool = typer.Option(
-        False, "--open", help="Open the report in your browser"
-    ),
+    docs: bool = typer.Option(False, "--docs", help="Write the report to docs/ instead of data/"),
+    open_browser: bool = typer.Option(False, "--open", help="Open the report in your browser"),
 ):
     """Collect a simulated store several times and build its report (no network needed)."""
     settings = get_settings()
@@ -463,8 +523,7 @@ def inspect_run(
         payload: Dict[str, Any] = {"run": manifest}
         if products:
             payload["products"] = [
-                product.model_dump(mode="json")
-                for product in db.get_run_products(resolved)
+                product.model_dump(mode="json") for product in db.get_run_products(resolved)
             ]
         typer.echo(json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False))
     except ValueError as exc:
@@ -590,7 +649,9 @@ def reparse(
             f"  +{pd['images_recovered']} real images recovered · "
             f"+{pd['categories_recovered']} genres recovered · "
             f"+{pd['prices_recovered']} prices recovered · "
-            f"{pd['prices_changed']} price diffs"
+            f"{pd['prices_changed']} price diffs · "
+            f"{pd['availability_changed']} stock diffs · "
+            f"{pd['categories_changed']} category diffs"
         )
         if result["applied"]:
             typer.echo(f"Committed reparsed run: {result['new_run_id']}")
@@ -682,7 +743,9 @@ def doctor(
             checks.append(
                 (
                     "Playwright Chromium",
-                    str(exe) if exe.exists() else "Not installed (run: playwright install chromium)",
+                    str(exe)
+                    if exe.exists()
+                    else "Not installed (run: playwright install chromium)",
                     "OK" if exe.exists() else "WARN",
                 )
             )
@@ -746,9 +809,7 @@ def generate_report(
     history_runs: int = typer.Option(
         12, min=1, max=50, help="Number of recent runs to show in the report"
     ),
-    open_browser: bool = typer.Option(
-        False, "--open", help="Open the report in your browser"
-    ),
+    open_browser: bool = typer.Option(False, "--open", help="Open the report in your browser"),
 ):
     """Build the offline HTML report from saved data."""
     settings = get_settings()

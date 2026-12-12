@@ -5,11 +5,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from math import isfinite
-from typing import Any, Optional
+from typing import Any, List, Optional
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from sqlalchemy import Column, LargeBinary
+from sqlalchemy import JSON, Column, LargeBinary
 from sqlmodel import Field, SQLModel
 
 from scrapingstore import PARSER_VERSION
@@ -20,9 +20,7 @@ def price_to_minor(value: Optional[float]) -> Optional[int]:
     if value is None:
         return None
     return int(
-        (Decimal(str(value)) * Decimal("100")).quantize(
-            Decimal("1"), rounding=ROUND_HALF_UP
-        )
+        (Decimal(str(value)) * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     )
 
 
@@ -50,22 +48,29 @@ class Product(SQLModel, table=True):
     source_url: str
     source_id: Optional[str] = None
     product_url: Optional[str] = None
-    source_key: str = Field(
-        default_factory=lambda: "weak:" + str(uuid4()), unique=True, index=True
-    )
+    source_key: str = Field(default_factory=lambda: "weak:" + str(uuid4()), unique=True, index=True)
     identity_kind: str = "weak"
     parser_version: str = PARSER_VERSION
     last_run_id: Optional[str] = None
     scraped_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-    # Metadata extracted from cards or detail enrichment
+    # Metadata extracted from cards or detail enrichment. `categories` keeps every tag the
+    # source lists, in source order; `category` is the first of them (the primary genre).
     category: Optional[str] = None
+    categories: Optional[List[str]] = Field(default=None, sa_column=Column(JSON))
     rating: Optional[float] = None
 
     def model_post_init(self, __context: Any) -> None:
         self.__dict__["name"] = self.name.strip()
         if not self.name:
             raise ValueError("Product name must not be empty")
+
+        if self.categories is not None:
+            tags = [" ".join(str(tag).split()) for tag in self.categories]
+            tags = list(dict.fromkeys(tag for tag in tags if tag))
+            self.__dict__["categories"] = tags or None
+            if tags:
+                self.__dict__["category"] = tags[0]
 
         # Sync float price and integer minor units cleanly.
         if self.price is None and self.price_minor is not None:
@@ -156,6 +161,7 @@ class ProductObservation(SQLModel, table=True):
     price_status: str = "missing"
     availability: str = "Unknown"
     category: Optional[str] = Field(default=None, index=True)
+    categories: Optional[List[str]] = Field(default=None, sa_column=Column(JSON))
     rating: Optional[float] = None
     image_url: Optional[str] = None
     product_url: Optional[str] = None

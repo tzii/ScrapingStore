@@ -1,0 +1,1054 @@
+{
+  "source": "https://sandbox.oxylabs.io/products",
+  "built_by": "scripts/sandbox_truth.py (standard library only; reads detail pages)",
+  "fetched_between": [
+    "2026-12-11T13:32:37.006+00:00",
+    "2026-12-11T13:34:14.525+00:00"
+  ],
+  "user_agent": "ScrapingStore/3.0.0 (+https://github.com/tzii/ScrapingStore)",
+  "fixture_sha256": {
+    "listing/page-1.html": "756ae42fa809f683cb3fcba03744f3499c65d39b5a7e5726c92befabf15c42dd",
+    "products/1.html": "20c87e03e1c4831d1c1636c908961dd3a526a34b76ae293a6238a28652b1535d",
+    "products/2.html": "5da3f3639374fe4f5f5dfc7c53c0d2a527bcdeda92f3c39812551426ef69fbbd",
+    "products/3.html": "46cdc9917fa0dfff85df1349b309ac8ba3b3b8d2851bb0bf35534ed2a94da61e",
+    "products/4.html": "a35701192048b3bb37bb7997e1e4450c0dca44b3d2c39e513fb158a54e36d4bf",
+    "products/5.html": "8b747111dc132ccfef7124c8baefca85828893aba73ab51bf521ffb07b9ef3c9",
+    "products/6.html": "062218fcbcf6e250c954ad37548e1151cff172fcb94447f942e73f6884533595",
+    "products/7.html": "d973995344f6eb053020dfab7da7e05df3986db9db3b0e2ceb4d8a99023d25d5",
+    "products/8.html": "13de110cb947c54ca692bacf39fdd3f9acce2eaa7b183ea077d3e52353d8e3c3",
+    "products/9.html": "50ffc9ecc701f56234fef072edd8372060d9323653b9df4e49fc01f516da1968",
+    "products/10.html": "2bd71a79dc344fe44c5990f06f9c7fbd91b9e0d62824c1c244224456c0393e6e",
+    "products/11.html": "f179adf9109ca0054d32166bb1f1c49b57c67203516f229f88035eef7b4bd06a",
+    "products/12.html": "f37e837cde8a4d3c2d574f72fa49571adf9c49ae0e6eaf997a6c5c1b3322d315",
+    "products/13.html": "fe006574101fd85e75d827f5ad4760906d14206aee568906356cc9f440d8064e",
+    "products/14.html": "036f022d56790b6c17d1ab29435cba4aeb60b4bf0b12e3d301536f8019bcda14",
+    "products/15.html": "81c48ec5186ffe9db4e7d98c4a0668239c56ec374fdf1bd90640c4305c4922e2",
+    "products/16.html": "b495d8c7669cf7687ef88b47951c11717333626dd6333dd508c81465013b3ab1",
+    "products/17.html": "2a7fb3df70ae92a1e394038351777e55a8278bb67988c9f7c228aeebc718a9ea",
+    "products/18.html": "040ac7ef6d146047f87e0dd709c4173d2a69b6d1bf7c126ebf4a63dac01b4a3a",
+    "products/19.html": "cc491ca93447d2e31805461733ea269f02224c682a1715f46d0bc9353684d060",
+    "products/20.html": "eecbda696776b0b1ecffe4c7281e9b4515d2c1e7d6b763a53375481800d5da6f",
+    "products/21.html": "1d617bd3b65ff95c27d3d587a208d9e4995b1ceb3f0a9ffd10cadd33efda93c1",
+    "products/22.html": "9f821dcc60fb6d7923b14245f9e2345dd30838cdcf12a6775ad50b9c41afce03",
+    "products/23.html": "2521c242bfde88a44d41d0823982267c6b53db7c1835b05ca8d586309fc145bd",
+    "products/24.html": "517211b690dc4a49282c96d02a3db47639efeff98c8f3881d2ae67099ba5260d",
+    "products/25.html": "3e208226d177fb0abd5f908d7dc04500919e5989b802da23f513413081d1313e",
+    "products/26.html": "6b92aefa0db9a16e5157c74579d6a07f689ad5cb165b56622aebf56af87c7426",
+    "products/27.html": "f544fb5f70eab4e454fde799a121095b338b40a1b67b32a28c8531e93ac6c2e2",
+    "products/28.html": "68e2d3dba47104ccd90ca20ab391df7bfbccd9869cfb9107389ecc6a23d570cf",
+    "products/29.html": "4a85aba7e0c7b091db792f6a785774ca94a735f14cc6e1f178c9ca67faf161b3",
+    "products/30.html": "9f5a760fd38db6653c6612c66c8e828949eb48e93a00e3621ed17999845b677b",
+    "products/31.html": "4d0f91c9c3e147209f42d826c6119eea50ebc089a2cb3666ad78fec5e8e99784",
+    "products/32.html": "caa50913c1908b3eecceb9f422f3e60534bfea2b9dfcb822631a1e71b302f177",
+    "listing/page-2.html": "d34cb2c2dbdd12d362ee431d409dcfb67e63ec01b1934249bf3004ddb79e12a9",
+    "products/33.html": "324c27641a2483e79c8ff3c3614d16ce35a4528bb7bad393599b437d9463cb07",
+    "products/34.html": "75cf1bf3004ee80f45277277211f40bf5f00d12a414354a996b905bad4728bd7",
+    "products/35.html": "c41354a07aeddc3fd60d6f4d82ab4fa022b74c059abbb0387a4f70a8b0da7401",
+    "products/36.html": "b2f24d2f8fb85b9a65105e9df9d551137e356ad37391f90e3dbd7c73c38b5c29",
+    "products/37.html": "edd9fab7414587fce3d735a8318f60f5b5e075a9d5522c98450525ca42d0c36b",
+    "products/38.html": "4f66e3c70acd042912ff9ec9a7ccd72094f763b128a87d5c8418c11b871e83e7",
+    "products/39.html": "fb4f0aaae2793af273434377580f379a7388c757b08cd3f88b6eee6a798dc371",
+    "products/40.html": "91ef857fc127c26f1ec62235f1051fd946a990a4d07e416345fc6af7d3bf0c17",
+    "products/41.html": "d5e3fda313ffad4ae9f93283619457f77b88a0afc7da9108779989f4c8b60730",
+    "products/42.html": "79e4dac5923d93a24db70f907b0d0f52eb6a75dd7ad80e98202f396d9c4b3499",
+    "products/43.html": "f864b4cb2c07ee69f32729e1d100eb71f2ba89cb70f3d7a023a72b42123c8594",
+    "products/44.html": "12d4c0fed283cf2507544d9d0a2adee116109a9aeb03c053504904dbbf78d757",
+    "products/45.html": "ab0a50c7d05dbf5247a6d1046e275af2253dcb7c24d4a0235b6f55508c09a982",
+    "products/46.html": "1e082e0319c262de7190b5926092ca2eb2f97f163293c4ffef9b7eb172e536a9",
+    "products/47.html": "f89b431cf9f8cb575cfb87420ae9bf3ffd2e8a84ff1452485eed2b10f51fb2ed",
+    "products/48.html": "f8e01f509bb8352c1eaefa0fee3d6faea91352bd57640241fb4e52cef4f29719",
+    "products/49.html": "07b9695b81e4d15c195980ae6d011cdd3b974123db8e9fe41e2b3f5dfaccb4f6",
+    "products/50.html": "dba9fea00f671910b0698f0f2f9cd9df3dc7aad90741f156e25d3ac330302c42",
+    "products/51.html": "b02dfcd6f77833631862a421615a1d86a5fec83af95228ee84bb5367c4d6075d",
+    "products/52.html": "a0e5b3b4c698f1e4d6556a35d7b876731818d54e6ef13a5d39ccd7bc51396046",
+    "products/53.html": "61593a9531246103d83e0eae83418a1e8dcb1134560c53f470953b5d40ccc03a",
+    "products/54.html": "850f544d371ef4d3ffd4828358ad9333ff1188a483909e7c8113c2bb216fb5a1",
+    "products/55.html": "38e57cf28af18f671228c18db21decbf7c47894bde4cdab89b0ca59d3eadfb71",
+    "products/56.html": "bc3301d008cd758bbb2f30284e5a3090628d59fb0327d423f3d56c1b34d99683",
+    "products/57.html": "8388fab1d25aaea827fbb13387d676dc9f4b213a0ca78ace6431245ed10c5e21",
+    "products/58.html": "f35519a0378a11955ea418ed628971b3b90270ccd8763e8d8a324e153bad7c06",
+    "products/59.html": "ffe42c7e434ed6582a80c44875e8cbd1235519cd846351f3489120c05368d368",
+    "products/60.html": "763e360b2c8c5b444212bc8d3ae9df657d4097e28fe2afcd3bed4b60d0ac9839",
+    "products/61.html": "5052c068ea145843d6cef6587486e9573dba9c50c72109191a9682204423155f",
+    "products/62.html": "095070fd372baaf000d9ba175dd16dd03b4c07ce726b3f263274e43e5b7cfc69",
+    "products/63.html": "75160b5789bb66943f92a5c1b26b1d511ca630af8b1f16e3cabde5e2f78a0b6c",
+    "products/64.html": "14d91620e25e78241ca02ac743ad13b62ab453ea937138cc56101048a8555931"
+  },
+  "products": [
+    {
+      "page": 1,
+      "position": 1,
+      "id": "1",
+      "url": "https://sandbox.oxylabs.io/products/1",
+      "name": "The Legend of Zelda: Ocarina of Time",
+      "price_minor": 9199,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action Adventure",
+        "Fantasy"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 2,
+      "id": "2",
+      "url": "https://sandbox.oxylabs.io/products/2",
+      "name": "Super Mario Galaxy",
+      "price_minor": 9199,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Platformer",
+        "3D"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 3,
+      "id": "3",
+      "url": "https://sandbox.oxylabs.io/products/3",
+      "name": "Super Mario Galaxy 2",
+      "price_minor": 9199,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action",
+        "Platformer",
+        "3D"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 4,
+      "id": "4",
+      "url": "https://sandbox.oxylabs.io/products/4",
+      "name": "Metroid Prime",
+      "price_minor": 8999,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Shooter",
+        "First-Person",
+        "Sci-Fi"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 5,
+      "id": "5",
+      "url": "https://sandbox.oxylabs.io/products/5",
+      "name": "Super Mario Odyssey",
+      "price_minor": 8999,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action",
+        "Platformer",
+        "3D"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 6,
+      "id": "6",
+      "url": "https://sandbox.oxylabs.io/products/6",
+      "name": "Halo: Combat Evolved",
+      "price_minor": 8799,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Shooter",
+        "First-Person",
+        "Sci-Fi"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 7,
+      "id": "7",
+      "url": "https://sandbox.oxylabs.io/products/7",
+      "name": "The House in Fata Morgana - Dreams of the Revenants Edition -",
+      "price_minor": 8399,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Adventure",
+        "Visual Novel"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 8,
+      "id": "8",
+      "url": "https://sandbox.oxylabs.io/products/8",
+      "name": "NFL 2K1",
+      "price_minor": 6299,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Sports",
+        "Traditional",
+        "Football",
+        "Sim"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 9,
+      "id": "9",
+      "url": "https://sandbox.oxylabs.io/products/9",
+      "name": "Uncharted 2: Among Thieves",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action Adventure",
+        "Modern",
+        "Linear"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 10,
+      "id": "10",
+      "url": "https://sandbox.oxylabs.io/products/10",
+      "name": "Tekken 3",
+      "price_minor": 9199,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Fighting",
+        "3D"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 11,
+      "id": "11",
+      "url": "https://sandbox.oxylabs.io/products/11",
+      "name": "The Legend of Zelda: The Wind Waker",
+      "price_minor": 9099,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action Adventure",
+        "Fantasy"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 12,
+      "id": "12",
+      "url": "https://sandbox.oxylabs.io/products/12",
+      "name": "Gran Turismo",
+      "price_minor": 8699,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Driving",
+        "Racing",
+        "GT / Street"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 13,
+      "id": "13",
+      "url": "https://sandbox.oxylabs.io/products/13",
+      "name": "Metal Gear Solid 2: Sons of Liberty",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action Adventure",
+        "Modern"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 14,
+      "id": "14",
+      "url": "https://sandbox.oxylabs.io/products/14",
+      "name": "Grand Theft Auto Double Pack",
+      "price_minor": 8199,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Miscellaneous",
+        "Compilation"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 15,
+      "id": "15",
+      "url": "https://sandbox.oxylabs.io/products/15",
+      "name": "Baldur's Gate II: Shadows of Amn",
+      "price_minor": 9199,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Role-Playing",
+        "PC-style RPG",
+        "Western-Style"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 16,
+      "id": "16",
+      "url": "https://sandbox.oxylabs.io/products/16",
+      "name": "Tetris Effect: Connected",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Puzzle",
+        "Stacking"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 17,
+      "id": "17",
+      "url": "https://sandbox.oxylabs.io/products/17",
+      "name": "The Legend of Zelda Collector's Edition",
+      "price_minor": 8999,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action Adventure",
+        "Fantasy"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 18,
+      "id": "18",
+      "url": "https://sandbox.oxylabs.io/products/18",
+      "name": "Gran Turismo 3: A-Spec",
+      "price_minor": 8499,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Driving",
+        "Racing",
+        "GT / Street"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 19,
+      "id": "19",
+      "url": "https://sandbox.oxylabs.io/products/19",
+      "name": "The Legend of Zelda: A Link to the Past",
+      "price_minor": 9099,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action Adventure",
+        "Fantasy"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 20,
+      "id": "20",
+      "url": "https://sandbox.oxylabs.io/products/20",
+      "name": "The Legend of Zelda: Majora's Mask",
+      "price_minor": 9199,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action Adventure",
+        "Fantasy"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 21,
+      "id": "21",
+      "url": "https://sandbox.oxylabs.io/products/21",
+      "name": "The Last of Us",
+      "price_minor": 9299,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Modern",
+        "Adventure",
+        "General",
+        "Action Adventure"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 22,
+      "id": "22",
+      "url": "https://sandbox.oxylabs.io/products/22",
+      "name": "Persona 5 Royal",
+      "price_minor": 8499,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Role-Playing",
+        "Japanese-Style"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 23,
+      "id": "23",
+      "url": "https://sandbox.oxylabs.io/products/23",
+      "name": "The Last of Us Remastered",
+      "price_minor": 9299,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action Adventure",
+        "General",
+        "Modern"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 24,
+      "id": "24",
+      "url": "https://sandbox.oxylabs.io/products/24",
+      "name": "The Legend of Zelda: Ocarina of Time 3D",
+      "price_minor": 9099,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Miscellaneous",
+        "Fantasy",
+        "Compilation",
+        "Action Adventure",
+        "Open-World"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 25,
+      "id": "25",
+      "url": "https://sandbox.oxylabs.io/products/25",
+      "name": "Chrono Cross",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Role-Playing",
+        "Console-style RPG"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 26,
+      "id": "26",
+      "url": "https://sandbox.oxylabs.io/products/26",
+      "name": "Gears of War",
+      "price_minor": 8499,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Shooter",
+        "Third-Person",
+        "Sci-Fi",
+        "Arcade"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 27,
+      "id": "27",
+      "url": "https://sandbox.oxylabs.io/products/27",
+      "name": "Sid Meier's Civilization II",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Strategy",
+        "Turn-Based",
+        "Historic",
+        "General",
+        "4X"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 28,
+      "id": "28",
+      "url": "https://sandbox.oxylabs.io/products/28",
+      "name": "Halo 3",
+      "price_minor": 8199,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Shooter",
+        "First-Person",
+        "Sci-Fi",
+        "Arcade"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 29,
+      "id": "29",
+      "url": "https://sandbox.oxylabs.io/products/29",
+      "name": "Ninja Gaiden Black",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action Adventure",
+        "Fantasy"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 30,
+      "id": "30",
+      "url": "https://sandbox.oxylabs.io/products/30",
+      "name": "Super Mario Advance 4: Super Mario Bros. 3",
+      "price_minor": 8999,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Platformer",
+        "2D"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 31,
+      "id": "31",
+      "url": "https://sandbox.oxylabs.io/products/31",
+      "name": "Jet Grind Radio",
+      "price_minor": 8399,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action",
+        "Platformer",
+        "3D"
+      ]
+    },
+    {
+      "page": 1,
+      "position": 32,
+      "id": "32",
+      "url": "https://sandbox.oxylabs.io/products/32",
+      "name": "Grim Fandango",
+      "price_minor": 9199,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Adventure",
+        "General",
+        "3D",
+        "Third-Person",
+        "Fantasy"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 1,
+      "id": "33",
+      "url": "https://sandbox.oxylabs.io/products/33",
+      "name": "Resident Evil Code: Veronica",
+      "price_minor": 8599,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action Adventure",
+        "Survival"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 2,
+      "id": "34",
+      "url": "https://sandbox.oxylabs.io/products/34",
+      "name": "Diablo",
+      "price_minor": 8799,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Role-Playing",
+        "Action RPG"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 3,
+      "id": "35",
+      "url": "https://sandbox.oxylabs.io/products/35",
+      "name": "Metal Gear Solid 3: Subsistence",
+      "price_minor": 9199,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action Adventure",
+        "Modern"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 4,
+      "id": "36",
+      "url": "https://sandbox.oxylabs.io/products/36",
+      "name": "Metal Gear Solid 4: Guns of the Patriots",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action Adventure",
+        "Modern",
+        "General"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 5,
+      "id": "37",
+      "url": "https://sandbox.oxylabs.io/products/37",
+      "name": "Sid Meier's Civilization IV",
+      "price_minor": 8299,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Strategy",
+        "Turn-Based",
+        "Historic",
+        "4X"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 6,
+      "id": "38",
+      "url": "https://sandbox.oxylabs.io/products/38",
+      "name": "Virtua Fighter 4",
+      "price_minor": 8199,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Fighting",
+        "3D"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 7,
+      "id": "39",
+      "url": "https://sandbox.oxylabs.io/products/39",
+      "name": "Super Mario 64",
+      "price_minor": 9199,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action",
+        "Platformer",
+        "3D"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 8,
+      "id": "40",
+      "url": "https://sandbox.oxylabs.io/products/40",
+      "name": "Super Smash Bros. Brawl",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Fighting",
+        "3D",
+        "2D"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 9,
+      "id": "41",
+      "url": "https://sandbox.oxylabs.io/products/41",
+      "name": "Company of Heroes",
+      "price_minor": 8799,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Strategy",
+        "Real-Time",
+        "Historic",
+        "General"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 10,
+      "id": "42",
+      "url": "https://sandbox.oxylabs.io/products/42",
+      "name": "Gran Turismo 2",
+      "price_minor": 9099,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Driving",
+        "Racing",
+        "GT / Street"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 11,
+      "id": "43",
+      "url": "https://sandbox.oxylabs.io/products/43",
+      "name": "The Last of Us Part II",
+      "price_minor": 5799,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "General",
+        "Action Adventure",
+        "Survival"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 12,
+      "id": "44",
+      "url": "https://sandbox.oxylabs.io/products/44",
+      "name": "Half-Life: Alyx",
+      "price_minor": 9299,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "First-Person",
+        "Shooter",
+        "Arcade"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 13,
+      "id": "45",
+      "url": "https://sandbox.oxylabs.io/products/45",
+      "name": "Divinity: Original Sin II",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action RPG",
+        "Role-Playing",
+        "Western-Style"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 14,
+      "id": "46",
+      "url": "https://sandbox.oxylabs.io/products/46",
+      "name": "Unreal Tournament 2004",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Shooter",
+        "First-Person",
+        "Sci-Fi",
+        "Arcade"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 15,
+      "id": "47",
+      "url": "https://sandbox.oxylabs.io/products/47",
+      "name": "God of War II",
+      "price_minor": 9099,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action Adventure",
+        "Fantasy"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 16,
+      "id": "48",
+      "url": "https://sandbox.oxylabs.io/products/48",
+      "name": "Super Mario 3D World",
+      "price_minor": 8999,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Platformer",
+        "3D",
+        "Action"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 17,
+      "id": "49",
+      "url": "https://sandbox.oxylabs.io/products/49",
+      "name": "Starcraft II: Wings of Liberty",
+      "price_minor": 8399,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Strategy",
+        "Real-Time",
+        "Sci-Fi",
+        "Command"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 18,
+      "id": "50",
+      "url": "https://sandbox.oxylabs.io/products/50",
+      "name": "Minecraft",
+      "price_minor": 8099,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action Adventure",
+        "Adventure",
+        "3D",
+        "Sandbox",
+        "First-Person",
+        "Fantasy"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 19,
+      "id": "51",
+      "url": "https://sandbox.oxylabs.io/products/51",
+      "name": "Persona 4 Golden",
+      "price_minor": 8699,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Role-Playing",
+        "Console-style RPG",
+        "Japanese-Style"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 20,
+      "id": "52",
+      "url": "https://sandbox.oxylabs.io/products/52",
+      "name": "Persona 5",
+      "price_minor": 8799,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Role-Playing",
+        "Japanese-Style"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 21,
+      "id": "53",
+      "url": "https://sandbox.oxylabs.io/products/53",
+      "name": "Quake III Arena",
+      "price_minor": 8399,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action",
+        "Shooter",
+        "First-Person",
+        "Sci-Fi"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 22,
+      "id": "54",
+      "url": "https://sandbox.oxylabs.io/products/54",
+      "name": "Homeworld",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Strategy",
+        "Real-Time",
+        "Sci-Fi",
+        "General",
+        "Command"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 23,
+      "id": "55",
+      "url": "https://sandbox.oxylabs.io/products/55",
+      "name": "Gears of War 2",
+      "price_minor": 7999,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Action",
+        "Shooter",
+        "Third-Person",
+        "Sci-Fi",
+        "Arcade"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 24,
+      "id": "56",
+      "url": "https://sandbox.oxylabs.io/products/56",
+      "name": "World Soccer Winning Eleven 6 International",
+      "price_minor": 8499,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Sports",
+        "Traditional",
+        "Soccer",
+        "Sim"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 25,
+      "id": "57",
+      "url": "https://sandbox.oxylabs.io/products/57",
+      "name": "Skies of Arcadia",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Role-Playing",
+        "Console-style RPG"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 26,
+      "id": "58",
+      "url": "https://sandbox.oxylabs.io/products/58",
+      "name": "The Legend of Zelda: Skyward Sword",
+      "price_minor": 8199,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Fantasy",
+        "General",
+        "Action Adventure",
+        "Open-World"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 27,
+      "id": "59",
+      "url": "https://sandbox.oxylabs.io/products/59",
+      "name": "Mario Kart Super Circuit",
+      "price_minor": 7899,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Driving",
+        "Racing",
+        "Kart"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 28,
+      "id": "60",
+      "url": "https://sandbox.oxylabs.io/products/60",
+      "name": "Test Drive Le Mans",
+      "price_minor": 8399,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Driving",
+        "Racing",
+        "GT / Street"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 29,
+      "id": "61",
+      "url": "https://sandbox.oxylabs.io/products/61",
+      "name": "NBA 2K1",
+      "price_minor": 7299,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "Sports",
+        "Traditional",
+        "Basketball",
+        "Sim"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 30,
+      "id": "62",
+      "url": "https://sandbox.oxylabs.io/products/62",
+      "name": "Virtua Fighter 4: Evolution",
+      "price_minor": 8799,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Fighting",
+        "3D"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 31,
+      "id": "63",
+      "url": "https://sandbox.oxylabs.io/products/63",
+      "name": "Uncharted 4: A Thief's End",
+      "price_minor": 8899,
+      "currency": "EUR",
+      "availability": "In Stock",
+      "categories": [
+        "General",
+        "Modern",
+        "Action Adventure",
+        "Linear"
+      ]
+    },
+    {
+      "page": 2,
+      "position": 32,
+      "id": "64",
+      "url": "https://sandbox.oxylabs.io/products/64",
+      "name": "Super Smash Bros. Ultimate",
+      "price_minor": 8699,
+      "currency": "EUR",
+      "availability": "Out of Stock",
+      "categories": [
+        "Action",
+        "Fighting",
+        "2D"
+      ]
+    }
+  ]
+}
