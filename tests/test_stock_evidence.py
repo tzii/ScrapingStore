@@ -757,27 +757,60 @@ def test_a_machine_value_and_the_text_shown_beside_it_must_agree(signals):
 
 def test_the_product_is_the_one_the_shown_title_links_to():
     """Fifth review: a hidden header link to /products/99 placed before the shown title's
-    link to /products/1 gave the shown name the wrong product."""
+    link to /products/7 gave the shown name the wrong product."""
     product = _card(
         '<a class="card-header" hidden href="/products/99"><h4>Other</h4></a>'
-        '<a class="card-header" href="/products/1"><h4>Shown</h4></a>'
+        '<a class="card-header" href="/products/7"><h4>Shown</h4></a>'
     )
     assert (product.name, product.product_url) == (
         "Shown",
-        "https://sandbox.oxylabs.io/products/1",
+        "https://sandbox.oxylabs.io/products/7",
     )
     # With no link around the title, only a rendered header link counts...
     product = _card(
         '<a class="card-header" style="display:none" href="/products/99"></a>'
-        '<h4>Shown</h4><a class="card-header" href="/products/1">More</a>'
+        '<h4>Shown</h4><a class="card-header" href="/products/7">More</a>'
     )
-    assert product.product_url == "https://sandbox.oxylabs.io/products/1"
+    assert product.product_url == "https://sandbox.oxylabs.io/products/7"
     # ...and two that disagree do not pick one.
     with pytest.raises(ValueError, match="more than one product"):
         _card(
-            '<h4>Shown</h4><a class="card-header" href="/products/1">A</a>'
+            '<h4>Shown</h4><a class="card-header" href="/products/7">A</a>'
             '<a class="card-header" href="/products/2">B</a>'
         )
+
+
+def test_a_hidden_link_inside_the_shown_title_does_not_identify_the_product():
+    """Sixth review: <h4><a hidden href="/products/99">Old</a><a href="/products/7">...
+    gave the shown name ID 99."""
+    product = _card('<h4><a hidden href="/products/99">Old</a><a href="/products/7">Shown</a></h4>')
+    assert (product.name, product.source_id, product.product_url) == (
+        "Shown",
+        "7",
+        "https://sandbox.oxylabs.io/products/7",
+    )
+    with pytest.raises(ValueError, match="more than one product"):
+        _card('<h4><a href="/products/7">Sho</a><a href="/products/8">wn</a></h4>')
+
+
+def test_a_card_whose_id_and_link_disagree_is_rejected():
+    """Sixth review: data-product-id 99 on a card linking to /products/1 kept ID 99."""
+    with pytest.raises(ValueError, match="data-product-id 7 and its product link"):
+        _card('<a class="card-header" href="/products/1"><h4>Shown</h4></a>')
+
+
+def test_stock_stated_on_the_card_element_itself_counts():
+    """Sixth review: data-availability="OutOfStock" on the card div, "In Stock" shown in a
+    child: saved In Stock with no reason."""
+    html = (
+        '<div class="product-card" data-availability="OutOfStock"><h4>Game</h4>'
+        '<p class="availability">In Stock</p><div class="price-wrapper">10,00 €</div></div>'
+    )
+    card = BeautifulSoup(html, "html.parser").select_one(".product-card")
+    product = parse_card(card, "https://sandbox.oxylabs.io/products")
+    assert product.availability == "Unknown"
+    assert product.availability_raw == "OutOfStock; In Stock"
+    assert product.availability_reason == "conflicting availability signals"
 
 
 @pytest.mark.parametrize(
