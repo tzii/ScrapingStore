@@ -75,6 +75,12 @@ def test_price_contract(raw, expected, status):
         ("Will be in stock on 3 March", "Unknown"),
         ("Out of stock. Notify me when back in stock", "Out of Stock"),
         ("In Stock. Notify me when back in stock", "Unknown"),
+        # Sixth review: future and doubly negated statements.
+        ("In stock tomorrow", "Unknown"),
+        ("Preorder - back in stock next week", "Unknown"),
+        ("No longer out of stock", "Unknown"),
+        ("Not sold out", "Unknown"),
+        ("Back in stock!", "In Stock"),
     ],
 )
 def test_availability_conflicts(raw, expected):
