@@ -73,6 +73,12 @@ def compare(old: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> Dict[str, A
     }
 
 
+def _parsed_all_once(manifest: Dict[str, Any], expected: int) -> bool:
+    """The run parsed exactly the sandbox's products: a repeated card (even one that was
+    dropped as a duplicate) means the source looked different."""
+    return manifest.get("products_parsed") == expected
+
+
 def _started(manifest: Dict[str, Any]) -> datetime:
     return datetime.fromisoformat(str(manifest["started_at"]).replace("Z", "+00:00"))
 
@@ -95,12 +101,18 @@ def control(db: Path, expected_path: Path) -> Tuple[bool, str]:
         accuracy.render(latest, report, len(expected)),
         "",
     ]
-    ok = exact and latest.get("status") == "complete"
+    parsed_ok = _parsed_all_once(latest, len(expected))
+    ok = exact and latest.get("status") == "complete" and parsed_ok
     if not exact:
         lines.append("**Not an exact match with the ground truth.**")
         lines.extend(f"- {m}" for m in report["mismatches"][:10])
     if latest.get("status") != "complete":
         lines.append(f"**The run is {latest.get('status')}, not complete.**")
+    if not parsed_ok:
+        lines.append(
+            f"**The run parsed {latest.get('products_parsed')} product cards; the sandbox "
+            f"shows {len(expected)}, each once.**"
+        )
 
     if len(runs) < 2:
         lines.append("No earlier run yet, so there is nothing to compare it with.")
@@ -110,7 +122,9 @@ def control(db: Path, expected_path: Path) -> Tuple[bool, str]:
     _, previous_rows = accuracy.load_run(db, previous_id)
     previous_report = accuracy.score(expected, previous_rows)
     previous_ok = (
-        accuracy.exact(previous_report, len(expected)) and previous.get("status") == "complete"
+        accuracy.exact(previous_report, len(expected))
+        and previous.get("status") == "complete"
+        and _parsed_all_once(previous, len(expected))
     )
     diff = compare(previous_rows, rows)
     gap = (_started(latest) - _started(previous)).total_seconds()

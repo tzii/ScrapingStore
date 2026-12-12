@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from scrapingstore import PARSER_VERSION
 from scrapingstore.io_utils import as_utc
-from scrapingstore.ledger.database import HISTORY_VERSION, DatabaseManager
+from scrapingstore.ledger.database import HISTORY_VERSION, DatabaseManager, RawBlobMismatch
 from scrapingstore.ledger.models import Product
 from scrapingstore.sources.base import SourceAdapter
 from scrapingstore.sources.oxylabs import OxylabsAdapter
@@ -66,14 +66,15 @@ class ArchiveTransport:
         for rec in page_records:
             if rec.outside_scope:
                 continue
-            raw_bytes = self.db.get_raw_blob(rec.raw_blob_sha256) if rec.raw_blob_sha256 else None
-            if raw_bytes is None:
-                page = PageResult(
-                    rec.page_number,
-                    rec.url,
-                    status="failed",
-                    errors=["raw_blob_missing: raw HTML was not archived for this page"],
+            try:
+                raw_bytes = (
+                    self.db.get_raw_blob(rec.raw_blob_sha256) if rec.raw_blob_sha256 else None
                 )
+                blob_error = "raw_blob_missing: raw HTML was not archived for this page"
+            except RawBlobMismatch as exc:
+                raw_bytes, blob_error = None, f"raw_blob_corrupt: {exc}"
+            if raw_bytes is None:
+                page = PageResult(rec.page_number, rec.url, status="failed", errors=[blob_error])
             else:
                 blobs_found += 1
                 page = self.adapter.parse_page(raw_bytes, rec.url, rec.page_number)
@@ -131,7 +132,12 @@ class ArchiveTransport:
                 outcome.reason = entry.get("failure_reason")
                 return outcome
             sha = entry.get("raw_blob_sha256")
-            raw = self.db.get_raw_blob(str(sha)) if sha else None
+            try:
+                raw = self.db.get_raw_blob(str(sha)) if sha else None
+            except RawBlobMismatch as exc:
+                outcome.errors = [f"raw_blob_corrupt: {exc}"]
+                outcome.reason = "archived detail page does not match its checksum"
+                return outcome
             if raw is None:
                 outcome.errors = ["raw_blob_missing: detail page HTML was not archived"]
                 outcome.reason = "archived detail page missing"

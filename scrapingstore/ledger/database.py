@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import io
 import json
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
@@ -82,6 +83,22 @@ def _parse_iso_dt(raw: Any) -> Optional[datetime]:
     if text_val.endswith("Z"):
         text_val = text_val[:-1] + "+00:00"
     return as_utc(datetime.fromisoformat(text_val))
+
+
+class RawBlobMismatch(ValueError):
+    """Stored raw HTML whose bytes no longer have the digest it is stored under."""
+
+
+def _decompress(content_gz: Optional[bytes]) -> Optional[bytes]:
+    try:
+        return gzip.decompress(content_gz) if content_gz is not None else None
+    except (OSError, EOFError, zlib.error):
+        return None
+
+
+def _blob_matches(sha256: str, content_gz: Optional[bytes]) -> bool:
+    content = _decompress(content_gz)
+    return content is not None and hashlib.sha256(content).hexdigest() == sha256
 
 
 class DatabaseManager:
@@ -464,20 +481,38 @@ class DatabaseManager:
             ):
                 raise ValueError("products_accepted must equal the number of archived observations")
 
-            if unstored:
-                present = set(
-                    connection.execute(
-                        select(blob_table.c.sha256).where(blob_table.c.sha256.in_(unstored))
-                    ).scalars()
-                )
-                missing = sorted(unstored - present)
-                if missing:
-                    raise ValueError(
-                        f"the manifest refers to {len(missing)} raw page(s) that are not archived "
-                        f"(first: {missing[0][:12]})"
+            # A blob already stored under a digest is reused only if its bytes still have
+            # that digest: valid gzip of other content must not stand in for this page.
+            stored: Dict[str, Optional[bytes]] = {
+                row[0]: row[1]
+                for row in connection.execute(
+                    select(blob_table.c.sha256, blob_table.c.content_gz).where(
+                        blob_table.c.sha256.in_(unstored | set(blobs_to_store))
                     )
+                )
+            }
+            missing = sorted(unstored - set(stored))
+            if missing:
+                raise ValueError(
+                    f"the manifest refers to {len(missing)} raw page(s) that are not archived "
+                    f"(first: {missing[0][:12]})"
+                )
+            corrupt = sorted(sha for sha in unstored if not _blob_matches(sha, stored[sha]))
+            if corrupt:
+                raise ValueError(
+                    f"the manifest refers to {len(corrupt)} archived raw page(s) whose bytes "
+                    f"no longer match their checksum (first: {corrupt[0][:12]})"
+                )
 
             for sha, (gz_bytes, raw_len) in blobs_to_store.items():
+                if sha in stored:
+                    if not _blob_matches(sha, stored[sha]):  # repair it with the real bytes
+                        connection.execute(
+                            blob_table.update()
+                            .where(blob_table.c.sha256 == sha)
+                            .values(content_gz=gz_bytes, byte_length=raw_len)
+                        )
+                    continue
                 stmt = insert(RawPageBlob).values(
                     sha256=sha,
                     content_gz=gz_bytes,
@@ -583,9 +618,18 @@ class DatabaseManager:
             )
 
     def get_raw_blob(self, sha256: str) -> Optional[bytes]:
+        """The archived bytes stored under `sha256`, or None when none are stored. Raises
+        RawBlobMismatch when the stored bytes do not have that digest (or are not gzip)."""
         with Session(self.engine) as session:
             blob = session.get(RawPageBlob, sha256)
-            return gzip.decompress(blob.content_gz) if blob else None
+            if blob is None:
+                return None
+            content = _decompress(blob.content_gz)
+            if content is None or hashlib.sha256(content).hexdigest() != sha256:
+                raise RawBlobMismatch(
+                    f"archived raw page {sha256[:12]} does not match its checksum"
+                )
+            return content
 
     def get_run_products(self, run_id: str) -> List[Product]:
         with Session(self.engine) as session:

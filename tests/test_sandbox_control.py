@@ -342,3 +342,76 @@ def test_every_checksum_in_the_manifest_must_agree(ledger):
         products, manifest, raw_pages=run.raw_pages, extra_blobs=run.raw_detail_pages
     )
     assert len(db.list_runs(limit=5)) == 1
+
+
+def test_a_stored_page_whose_bytes_changed_is_neither_reused_nor_replayed(ledger):
+    """Fifth review: valid gzip of another page stored under a page's digest was reused by
+    the next run without a check, and replay turned that product's In Stock into Unknown."""
+    import sqlite3
+
+    from scrapingstore.ledger.database import RawBlobMismatch
+    from scrapingstore.transport.archive import ArchiveTransport
+
+    db, path = ledger
+    first = _collect(db, DAY_ONE)
+    a, b = db.get_run(first)["detail_pages"]["pages"][:2]
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE rawpageblob SET content_gz = "
+            "(SELECT content_gz FROM rawpageblob WHERE sha256 = ?) WHERE sha256 = ?",
+            (b["raw_blob_sha256"], a["raw_blob_sha256"]),
+        )
+    connection.close()
+    with pytest.raises(RawBlobMismatch, match="does not match its checksum"):
+        db.get_raw_blob(a["raw_blob_sha256"])
+    replay = ArchiveTransport(db).replay(first)
+    corrupt = next(d for d in replay.detail_pages if d.url == a["url"])
+    assert corrupt.errors and corrupt.errors[0].startswith("raw_blob_corrupt:")
+    assert replay.status == "partial"
+
+    # A run that references the page without bringing its bytes is refused...
+    run, products, manifest = _detail_run_to_save()
+    without = {url: html for url, html in run.raw_detail_pages.items() if url != a["url"]}
+    with pytest.raises(ValueError, match="no longer match their checksum"):
+        db.save_collection(products, manifest, raw_pages=run.raw_pages, extra_blobs=without)
+    # ...and one that brings them repairs the stored copy.
+    second = _collect(db, DAY_ONE + timedelta(days=1))
+    assert (
+        hashlib.sha256(db.get_raw_blob(a["raw_blob_sha256"]) or b"").hexdigest()
+        == a["raw_blob_sha256"]
+    )
+    assert ArchiveTransport(db).replay(second).status == "complete"
+
+
+@pytest.mark.parametrize("second_tag", [None, "Something else"])
+def test_a_repeated_card_fails_the_control(ledger, second_tag):
+    """Fifth review: a repeated card whose second tag differed gave 65 parsed and 64
+    accepted, no warning, and the control passed. A changed repeat now makes the run
+    partial, and any repeat (even an identical one) fails the control."""
+    from bs4 import BeautifulSoup
+
+    db, path = ledger
+    _collect(db, DAY_ONE)
+    run = _listing_run()
+    run.started_at = DAY_ONE + timedelta(days=1)
+    page = run.pages[0]
+    card = BeautifulSoup(page.raw_html.decode(), "html.parser").select_one(".product-card")
+    if second_tag is not None:
+        card.select_one(".category").find_all("span")[-1].string = second_tag
+    run.pages[0] = OxylabsAdapter().parse_page(page.raw_html + str(card).encode(), page.url, 1)
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=FixtureSession())  # type: ignore[arg-type]
+    products = clean_products(run.products, warnings=run.errors)
+    for product in products:
+        product.last_run_id = run.run_id
+    run.accepted_products = len(products)
+    assert (len(run.products), len(products)) == (65, 64)
+    assert run.status == ("complete" if second_tag is None else "partial")
+    db.save_collection(
+        products,
+        {**run.manifest(), "history_version": HISTORY_VERSION},
+        raw_pages=run.raw_pages,
+        extra_blobs=run.raw_detail_pages,
+    )
+    ok, text = control(path, FIXTURES / "expected.json")
+    assert not ok
+    assert "The run parsed 65 product cards; the sandbox shows 64, each once." in text
