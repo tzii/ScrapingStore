@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import patch
 
+import pytest
 from bs4 import BeautifulSoup
 from typer.testing import CliRunner
 
@@ -480,6 +481,66 @@ def test_listing_cards_ignore_hidden_text():
     assert product.name == "Game"
     assert product.availability == "In Stock"
     assert product.availability_raw == "In Stock"
+
+
+def _card(inner: str) -> Product:
+    html = f'<div class="product-card" data-product-id="7">{inner}<div class="price-wrapper">10,00 €</div></div>'
+    soup = BeautifulSoup(html, "html.parser")
+    return parse_card(soup.select_one(".product-card"), "https://sandbox.oxylabs.io/products")
+
+
+def test_a_card_is_named_by_its_first_shown_title():
+    """Fourth review: a hidden <h4> before the shown one named the product."""
+    shown = '<a class="card-header" href="/products/7"><h4>Shown</h4></a>'
+    for hidden in (
+        "<h4 hidden>Invisible</h4>",
+        '<h4 style="display:none">Invisible</h4>',
+        "<h4> </h4>",
+    ):
+        assert _card(hidden + shown).name == "Shown", hidden
+    with pytest.raises(ValueError, match="missing product title"):
+        _card('<h4 hidden>Invisible</h4><p class="availability">In Stock</p>')
+
+
+def test_important_with_a_space_still_hides():
+    """Fourth review: Chromium hides `display:none ! important`; the parser read it."""
+    hidden = '<span style="display:none ! important">In Stock</span>'
+    card = '<h4>Game</h4><p class="availability" style="display: none !  IMPORTANT">In Stock</p>'
+    assert _card(card).availability == "Unknown"
+    facts = OxylabsAdapter().parse_detail_availability(
+        _detail_page(f'<p class="availability">{hidden}</p>')
+    )
+    assert facts.availability == "Unknown"
+
+
+@pytest.mark.parametrize(
+    ("signals", "availability", "reason"),
+    [
+        (
+            '<span class="availability">In Stock</span><span class="availability">Out of Stock</span>',
+            "Unknown",
+            "conflicting availability signals",
+        ),
+        (
+            '<meta itemprop="availability" content="OutOfStock"><span class="availability">In Stock</span>',
+            "Unknown",
+            "conflicting availability signals",
+        ),
+        (
+            '<span class="availability">In Stock</span><span class="availability">In Stock</span>',
+            "In Stock",
+            None,
+        ),
+        (
+            '<span class="availability">Ships in 2 days</span><span class="availability">In Stock</span>',
+            "In Stock",
+            None,
+        ),
+    ],
+)
+def test_every_stock_signal_on_a_card_must_agree(signals, availability, reason):
+    product = _card(f"<h4>Game</h4>{signals}")
+    assert (product.availability, product.availability_reason) == (availability, reason)
 
 
 def test_every_visible_availability_text_must_agree():
