@@ -578,6 +578,7 @@ class FakeClock:
 def test_no_request_starts_after_the_deadline_even_if_the_wait_overshoots(monkeypatch):
     clock = FakeClock(oversleep=0.2)
     monkeypatch.setattr("scrapingstore.transport.details.time", clock)
+    monkeypatch.setattr("scrapingstore.transport.rate_limit.time", clock)  # the pacer's clock
     session = ScriptedSession()
     fetch = HttpDetailFetcher(session, delay=0.5, deadline=0.6)  # next request at 0.5
     outcome = fetch("https://sandbox.oxylabs.io/products/1")
@@ -630,7 +631,7 @@ def test_unarchived_detail_pages_have_a_checksum_but_no_archive_reference():
     detail.archived = False
     entry = run.manifest()["detail_pages"]["pages"][0]
     assert entry["content_sha256"] and entry["raw_blob_sha256"] is None
-    assert run.raw_detail_pages == []
+    assert run.raw_detail_pages == {}
 
 
 def _save(db, run: ScrapeRunResult) -> None:

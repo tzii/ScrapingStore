@@ -49,6 +49,14 @@ class BaseScraper(ABC):
         self.robots = robots
         # Spacing for every listing request; auto mode shares one across both transports.
         self.pacer = pacer or RequestPacer(delay)
+        # An absolute time.monotonic() deadline shared with other work of the same run (auto
+        # mode's transports, detail pages); None means run_timeout from the start of scrape().
+        self.run_deadline: Optional[float] = None
+
+    def start_deadline(self) -> float:
+        if self.run_deadline is None:
+            return time.monotonic() + self.run_timeout
+        return self.run_deadline
 
     def robots_block(self, url: str) -> Optional[str]:
         """The reason robots.txt forbids fetching url, or None when it may be fetched."""
@@ -121,6 +129,7 @@ class AutoScraper(BaseScraper):
         from scrapingstore.transport.browser import BrowserScraper
         from scrapingstore.transport.http import StaticScraper
 
+        deadline = self.start_deadline()
         static = StaticScraper(
             self.base_url,
             self.delay,
@@ -133,6 +142,7 @@ class AutoScraper(BaseScraper):
             robots=self.robots,
             pacer=self.pacer,
         )
+        static.run_deadline = deadline
         self._active = static
         try:
             probe = static.scrape(max_pages=1 if (max_pages or 2) > 1 else max_pages)
@@ -140,11 +150,13 @@ class AutoScraper(BaseScraper):
                 "layout_unrecognized" in err for page in probe.pages for err in page.errors
             )
             if not needs_browser:
-                if max_pages == 1 or probe.stop_reason == "source_end":
+                # Only a probe that stopped at its one-page limit has more to collect; any
+                # other stop (source end, robots.txt, deadline, failure) ends the run here.
+                if max_pages == 1 or probe.stop_reason != "page_limit":
                     self.last_run = probe
                     return probe
-                # Static works! Collect full requested scope with static
-                full = static.scrape(max_pages=max_pages)
+                # Static works: carry on from the probe, which is page 1 of the run.
+                full = static.scrape(max_pages=max_pages, resume=probe)
                 self.last_run = full
                 return full
         finally:
@@ -162,6 +174,7 @@ class AutoScraper(BaseScraper):
             robots=self.robots,
             pacer=self.pacer,
         )
+        browser.run_deadline = deadline
         self._active = browser
         try:
             run = browser.scrape(max_pages=max_pages)

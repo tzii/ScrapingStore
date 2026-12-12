@@ -204,6 +204,7 @@ def test_a_channel_without_items_is_the_end_of_the_feed():
 def test_feed_price_checks_the_symbol_against_the_currency(price, currency, status):
     parsed = feed_price(price, currency)
     assert parsed.status == status
+    assert parsed.raw == price  # the feed's own text, never the string built to parse it
     if status != "known":
         assert parsed.value is None
 

@@ -6,6 +6,7 @@ really sent, timed where they arrive, not the arguments it passed to a fake.
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -79,7 +80,14 @@ def serve(site: LoopbackSite) -> Iterator[LoopbackSite]:
             self.end_headers()
             self.wfile.write(body)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    class _Server(ThreadingHTTPServer):
+        def handle_error(self, request: object, client_address: object) -> None:
+            # A client that gave up (its timeout or deadline) closes the connection while the
+            # reply is being written; that is the behaviour under test, not a server error.
+            if not isinstance(sys.exc_info()[1], ConnectionError):
+                super().handle_error(request, client_address)  # type: ignore[arg-type]
+
+    server = _Server(("127.0.0.1", 0), _Handler)
     site.base = f"http://127.0.0.1:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

@@ -49,7 +49,7 @@ from scrapingstore.transport.details import (
     supports_detail_stock,
 )
 from scrapingstore.transport.http import StaticScraper
-from scrapingstore.transport.rate_limit import RobotsPolicy, check_robots_txt
+from scrapingstore.transport.rate_limit import RequestPacer, RobotsPolicy, check_robots_txt
 
 app = typer.Typer(
     help="ScrapingStore: track product prices and stock across repeated collections.",
@@ -92,9 +92,10 @@ def _create_scraper(
     adapter: Optional[SourceAdapter] = None,
     on_page=None,
     robots: Optional[RobotsPolicy] = None,
+    pacer: Optional[RequestPacer] = None,
 ) -> BaseScraper:
     url = base_url or get_settings().base_url
-    options = {"adapter": adapter, "on_page": on_page, "robots": robots}
+    options = {"adapter": adapter, "on_page": on_page, "robots": robots, "pacer": pacer}
     if scraper_type == ScraperType.static:
         return StaticScraper(base_url=url, delay=delay, **options)
     if scraper_type == ScraperType.browser:
@@ -333,9 +334,13 @@ def scrape(
         )
     robots: Optional[RobotsPolicy] = None
     robots_record: Dict[str, Any] = {"checked": False, "note": "RESPECT_ROBOTS=0"}
+    # One clock for every request this run sends to the site: robots.txt, listing pages
+    # (both transports in auto mode) and detail pages.
+    pacer = RequestPacer(delay)
     if chosen is not None and settings.respect_robots:
         robots = RobotsPolicy(settings.user_agent)
         first_page = chosen.page_url(target_url, 1)
+        robots.pace(first_page, pacer)
         decision = robots.check(first_page)
         robots_record = {
             "checked": True,
@@ -355,9 +360,7 @@ def scrape(
                 f"using that instead of --delay {delay:g}."
             )
             delay = decision.crawl_delay
-        if robots.last_request_at is not None:
-            # The robots.txt request counts: page 1 keeps the same spacing after it.
-            time.sleep(max(0.0, robots.last_request_at + delay - time.monotonic()))
+            pacer.raise_delay(delay)  # also counted from the robots.txt request
     db = DatabaseManager()
     scraper = None
     run = ScrapeRunResult(target_url, max_pages, scraper_type.value)
@@ -412,10 +415,12 @@ def scrape(
                     adapter=adapter,
                     on_page=on_page,
                     robots=robots,
+                    pacer=pacer,
                 )
                 scraper.page_budget = page_budget
                 scraper.run_timeout = run_timeout
                 scraper_deadline = time.monotonic() + run_timeout
+                scraper.run_deadline = scraper_deadline  # listing and detail pages share it
                 with progress:
                     run = scraper.scrape(max_pages=max_pages)
                     if stock_from_details and run.status not in ("failed", "cancelled"):
@@ -451,6 +456,7 @@ def scrape(
                             deadline=scraper_deadline,
                             on_detail=on_detail,
                             robots=robots,
+                            pacer=pacer,  # the listing scraper's own: one clock per run
                         )
                         run.finished_at = utc_now()
             except KeyboardInterrupt:

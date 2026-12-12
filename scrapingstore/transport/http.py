@@ -43,13 +43,24 @@ class StaticScraper(BaseScraper):
     def close(self) -> None:
         self.session.close()
 
-    def scrape(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
-        run = self.new_run(max_pages, "static")
-        deadline = time.monotonic() + self.run_timeout
-        seen: set[str] = set()
+    def scrape(
+        self, max_pages: Optional[int] = None, *, resume: Optional[ScrapeRunResult] = None
+    ) -> ScrapeRunResult:
+        """Collect pages 1..max_pages. With `resume`, continue that run after its last page
+        instead of starting over (auto mode's probe is page 1 of the run)."""
+        if resume is None:
+            run = self.new_run(max_pages, "static")
+            first = 1
+        else:
+            run = resume
+            run.requested_pages = max_pages
+            self.last_run = run
+            first = max((page.number for page in run.pages), default=0) + 1
+        deadline = self.start_deadline()
+        seen: set[str] = {page.fingerprint for page in run.pages if page.fingerprint}
         limit = min(max_pages or self.page_budget, self.page_budget)
         try:
-            for number in range(1, limit + 1):
+            for number in range(first, limit + 1):
                 if not self.remaining(deadline):
                     return run.finish("deadline")
                 blocked = self.robots_block(self.page_url(number))

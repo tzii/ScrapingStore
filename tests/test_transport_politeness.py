@@ -97,8 +97,9 @@ def test_auto_mode_spaces_its_probe_and_the_full_collection(site, monkeypatch):
     monkeypatch.setattr(StaticScraper, "_create_session", no_proxy)
     run = AutoScraper(site.url("/products"), delay=0.3, timeout=5).scrape(max_pages=2)
     assert run.status == "complete"
-    # The probe reads page 1, then the full collection starts again from page 1.
-    assert site.paths() == ["/products", "/products", "/products?page=2"]
+    # The probe is page 1 of the run: the collection carries on from page 2.
+    assert site.paths() == ["/products", "/products?page=2"]
+    assert [p.number for p in run.pages] == [1, 2] and len(run.products) == 2
     assert min(site.gaps()) >= 0.3 - JITTER
 
 
@@ -184,3 +185,156 @@ def test_retry_after_holds_back_the_next_page_when_there_is_no_retry(site):
     assert [p.http_status for p in run.pages] == [429, 200]
     assert site.paths() == ["/products", "/products?page=2"]
     assert site.gaps()[0] >= 1.0
+
+
+# The real robots.txt fetch (conftest answers 404 without the network for other tests).
+from scrapingstore.transport import rate_limit as _rate_limit  # noqa: E402
+
+REAL_ROBOTS_FETCH = _rate_limit._fetch_robots_txt
+
+
+@pytest.fixture
+def real_robots(monkeypatch):
+    monkeypatch.setattr(_rate_limit, "_fetch_robots_txt", REAL_ROBOTS_FETCH)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+
+
+def _cli_scrape(site: LoopbackSite, tmp_path, monkeypatch, *args: str) -> Any:
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    return CliRunner().invoke(
+        app,
+        ["scrape", "--url", site.url("/products"), "--type", "static", *args]
+        + ["--no-dashboard", "--no-export"],
+    )
+
+
+def test_a_robots_redirect_is_followed_one_spaced_hop_at_a_time(site, real_robots):
+    """Fourth review: requests followed a robots.txt redirect at once, unspaced."""
+    import time
+
+    site.routes["/robots.txt"] = lambda path, count: redirect("/rules.txt")
+    site.routes["/rules.txt"] = lambda path, count: (200, {}, b"User-agent: *\nDisallow: /p")
+    pacer = RequestPacer(0.3)
+    policy = _rate_limit.RobotsPolicy("ScrapingStore/test", timeout=5)
+    policy.pace(site.url("/products"), pacer)
+    decision = policy.check(site.url("/p/1"))
+    assert not decision.allowed
+    assert decision.note == f"robots.txt parsed (redirected to {site.url('/rules.txt')})"
+    assert site.paths() == ["/robots.txt", "/rules.txt"]
+    assert site.gaps()[0] >= 0.3
+    # The next request to the site keeps the spacing after the last hop.
+    answered = time.monotonic()
+    assert pacer.wait_sync()
+    assert time.monotonic() - answered >= 0.3 - JITTER
+
+
+def test_a_byte_order_mark_does_not_hide_robots_rules(site, real_robots, tmp_path, monkeypatch):
+    """Fourth review: with a UTF-8 BOM before "User-agent: *" the listing was fetched."""
+    site.routes["/robots.txt"] = lambda path, count: (
+        200,
+        {},
+        b"\xef\xbb\xbfUser-agent: *\nDisallow: /products",
+    )
+    site.routes["/products"] = listing
+    result = _cli_scrape(site, tmp_path, monkeypatch, "--pages", "1", "--delay", "0")
+    assert result.exit_code == 1, result.output
+    assert site.paths() == ["/robots.txt"]
+
+
+def test_a_robots_429_stops_the_collection(site, real_robots, tmp_path, monkeypatch):
+    """Fourth review: a 429 for robots.txt counted as "no rules" and the listing followed."""
+    site.routes["/robots.txt"] = lambda path, count: (429, {"Retry-After": "5"}, b"")
+    site.routes["/products"] = listing
+    result = _cli_scrape(site, tmp_path, monkeypatch, "--pages", "1", "--delay", "0")
+    assert result.exit_code == 1, result.output
+    assert "robots.txt HTTP 429; treated as disallow all" in " ".join(result.output.split())
+    assert site.paths() == ["/robots.txt"]
+
+
+def test_page_1_waits_the_crawl_delay_after_a_slow_robots_response(
+    site, real_robots, tmp_path, monkeypatch
+):
+    """Fourth review: the gap was counted from the robots.txt request's start, so a 0.65 s
+    response left page 1 only 0.017 s after it."""
+    import time
+
+    def slow_robots(path: str, count: int) -> Reply:
+        time.sleep(0.65)
+        return 200, {}, b"User-agent: *\nCrawl-delay: 0.5\nDisallow: /private"
+
+    site.routes["/robots.txt"] = slow_robots
+    site.routes["/products"] = listing
+    result = _cli_scrape(site, tmp_path, monkeypatch, "--pages", "1", "--delay", "0")
+    assert result.exit_code == 0, result.output
+    assert site.paths() == ["/robots.txt", "/products"]
+    assert site.gaps()[0] >= 0.65 + 0.5
+
+
+def test_detail_pages_keep_the_cooldown_of_the_last_listing_page(site, tmp_path, monkeypatch):
+    """Fourth review: page 2's final 429 asked for 5 s; the first detail page followed in 0.017 s."""
+    site.routes["/products"] = lambda path, count: (
+        (429, {"Retry-After": "1"}, b"slow down")
+        if page_number(path) == 2
+        else html(f"<body>{card_html(identity='1')}</body>")
+    )
+    site.routes["/products/1"] = lambda path, count: html(
+        '<meta property="og:availability" content="InStock"><div class="product-info-wrapper">'
+        '<h2 class="title">A product</h2><p class="availability">In Stock</p></div>'
+    )
+    monkeypatch.setenv("MAX_RETRIES", "0")
+    result = _cli_scrape(
+        site, tmp_path, monkeypatch, "--pages", "2", "--delay", "0", "--stock-from-details"
+    )
+    assert site.paths() == ["/products", "/products?page=2", "/products/1"], result.output
+    assert site.gaps()[1] >= 1.0
+
+
+def test_auto_mode_reuses_its_probe_with_an_etag_server(site, monkeypatch):
+    """Fourth review: the repeated page 1 came back 304 Not Modified and was lost."""
+
+    def etagged(path: str, count: int) -> Reply:
+        etag = {"ETag": f'"p{page_number(path)}"'}
+        if count > 1:  # the client already holds this ETag: Not Modified, no body
+            return 304, etag, b""
+        status, headers, body = listing(path, count)
+        return status, {**headers, **etag}, body
+
+    site.routes["/products"] = etagged
+    original = StaticScraper._create_session
+
+    def no_proxy(self: StaticScraper) -> Any:
+        session = original(self)
+        session.trust_env = False
+        return session
+
+    monkeypatch.setattr(StaticScraper, "_create_session", no_proxy)
+    run = AutoScraper(site.url("/products"), delay=0, timeout=5).scrape(max_pages=2)
+    assert site.paths() == ["/products", "/products?page=2"]
+    assert run.status == "complete" and len(run.products) == 2
+    assert [p.http_status for p in run.pages] == [200, 200]
+
+
+def test_auto_mode_keeps_one_deadline_for_the_whole_run(site, monkeypatch):
+    """Fourth review: with a 1 s run timeout, auto mode started page 2 at 1.35 s."""
+    import time
+
+    def slow(path: str, count: int) -> Reply:
+        time.sleep(0.62)
+        return listing(path, count)
+
+    site.routes["/products"] = slow
+    original = StaticScraper._create_session
+
+    def no_proxy(self: StaticScraper) -> Any:
+        session = original(self)
+        session.trust_env = False
+        return session
+
+    monkeypatch.setattr(StaticScraper, "_create_session", no_proxy)
+    started = time.monotonic()
+    run = AutoScraper(site.url("/products"), delay=0, timeout=5, run_timeout=1.0).scrape(3)
+    assert all(arrival.at < started + 1.0 for arrival in site.arrivals)
+    assert run.stop_reason == "deadline"

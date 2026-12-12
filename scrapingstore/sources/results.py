@@ -157,8 +157,11 @@ class ScrapeRunResult:
         }
 
     @property
-    def raw_detail_pages(self) -> List[bytes]:
-        return [d.raw_html for d in self.detail_pages if d.raw_html is not None and d.archived]
+    def raw_detail_pages(self) -> Dict[str, bytes]:
+        """The archived HTML of each detail page, by URL (the manifest's key for it)."""
+        return {
+            d.url: d.raw_html for d in self.detail_pages if d.raw_html is not None and d.archived
+        }
 
     @property
     def status(self) -> str:

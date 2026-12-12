@@ -9,7 +9,7 @@ import io
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import Connection, inspect, text
 from sqlalchemy.dialects.sqlite import insert
@@ -284,12 +284,14 @@ class DatabaseManager:
         manifest: Dict[str, Any],
         *,
         raw_pages: Optional[Dict[int, bytes]] = None,
-        extra_blobs: Optional[Sequence[bytes]] = None,
+        extra_blobs: Optional[Union[Mapping[str, bytes], Sequence[bytes]]] = None,
     ) -> None:
         """Atomically archive a run, its observations, typed pages, and raw HTML blobs.
 
         extra_blobs holds other raw HTML the run read (product detail pages); the manifest
-        refers to them by SHA-256.
+        refers to them by SHA-256. Given as {detail page URL: HTML}, each page's entry must
+        name exactly that HTML. Every checksum in the manifest must agree with the others
+        and with the bytes given, or nothing is saved.
         """
         version = manifest.get("history_version", HISTORY_VERSION)
         if type(version) is not int or version != HISTORY_VERSION:
@@ -335,7 +337,9 @@ class DatabaseManager:
                 page_sha_map[page_num] = sha
                 if sha not in blobs_to_store:
                     blobs_to_store[sha] = (gzip.compress(raw_html, compresslevel=6), len(raw_html))
-        for raw_html in extra_blobs or ():
+        detail_html: Mapping[str, bytes] = extra_blobs if isinstance(extra_blobs, Mapping) else {}
+        extra = list(detail_html.values()) if isinstance(extra_blobs, Mapping) else extra_blobs
+        for raw_html in extra or ():
             sha = hashlib.sha256(raw_html).hexdigest()
             if sha not in blobs_to_store:
                 blobs_to_store[sha] = (gzip.compress(raw_html, compresslevel=6), len(raw_html))
@@ -354,6 +358,32 @@ class DatabaseManager:
                     f"page {page_num}: the manifest refers to "
                     f"{str(listed.get('raw_blob_sha256'))[:12]} but its raw HTML is {sha[:12]}"
                 )
+        detail_entries = (archived_manifest.get("detail_pages") or {}).get("pages", []) or []
+        for label, entry in [(f"page {n}", page) for n, page in manifest_pages.items()] + [
+            (f"detail page {entry.get('url')}", entry)
+            for entry in detail_entries
+            if isinstance(entry, dict)
+        ]:
+            # The checksum read and the archive reference describe the same bytes.
+            content, archived = entry.get("content_sha256"), entry.get("raw_blob_sha256")
+            if content and archived and content != archived:
+                raise ValueError(
+                    f"{label}: content_sha256 {str(content)[:12]} and raw_blob_sha256 "
+                    f"{str(archived)[:12]} differ"
+                )
+        for url, raw_html in detail_html.items():
+            sha = hashlib.sha256(raw_html).hexdigest()
+            listed_detail = [
+                e for e in detail_entries if isinstance(e, dict) and e.get("url") == url
+            ]
+            if not listed_detail:
+                raise ValueError(f"raw HTML was given for detail page {url}, not in the manifest")
+            for entry in listed_detail:
+                if entry.get("raw_blob_sha256") != sha:
+                    raise ValueError(
+                        f"detail page {url}: the manifest refers to "
+                        f"{str(entry.get('raw_blob_sha256'))[:12]} but its raw HTML is {sha[:12]}"
+                    )
 
         page_rows = []
         for page_dict in archived_manifest.get("pages", []) or []:
@@ -380,7 +410,6 @@ class DatabaseManager:
             )
 
         # Every archive reference must point at HTML that is stored now or already was.
-        detail_entries = (archived_manifest.get("detail_pages") or {}).get("pages", []) or []
         referenced = {row["raw_blob_sha256"] for row in page_rows if row["raw_blob_sha256"]} | {
             str(entry["raw_blob_sha256"])
             for entry in detail_entries

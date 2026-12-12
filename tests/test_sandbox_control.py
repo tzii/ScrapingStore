@@ -287,3 +287,58 @@ def test_the_manifest_must_name_the_html_saved_for_each_page(ledger):
     assert [r.raw_blob_sha256 for r in db.get_run_pages(run.run_id)] == [
         p["raw_blob_sha256"] for p in manifest["pages"]
     ]
+
+
+def _detail_run_to_save():
+    run = _listing_run()
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=FixtureSession())  # type: ignore[arg-type]
+    products = clean_products(run.products)
+    for product in products:
+        product.last_run_id = run.run_id
+    run.accepted_products = len(products)
+    return (
+        run,
+        products,
+        json.loads(json.dumps({**run.manifest(), "history_version": HISTORY_VERSION})),
+    )
+
+
+def test_every_checksum_in_the_manifest_must_agree(ledger):
+    """Fourth review: a wrong content_sha256 was saved next to a correct archive reference,
+    and swapping two detail pages' references was saved and changed a product on replay."""
+    db, path = ledger
+    run, products, manifest = _detail_run_to_save()
+
+    wrong_listing = json.loads(json.dumps(manifest))
+    wrong_listing["pages"][0]["content_sha256"] = "f" * 64
+    with pytest.raises(ValueError, match="page 1: content_sha256 ffffffffffff and raw_blob"):
+        db.save_collection(
+            products, wrong_listing, raw_pages=run.raw_pages, extra_blobs=run.raw_detail_pages
+        )
+
+    details = manifest["detail_pages"]["pages"]
+    first, second = details[0], details[1]
+
+    reference_only = json.loads(json.dumps(manifest))
+    a, b = reference_only["detail_pages"]["pages"][:2]
+    a["raw_blob_sha256"], b["raw_blob_sha256"] = b["raw_blob_sha256"], a["raw_blob_sha256"]
+    with pytest.raises(ValueError, match=f"detail page {first['url']}: content_sha256"):
+        db.save_collection(
+            products, reference_only, raw_pages=run.raw_pages, extra_blobs=run.raw_detail_pages
+        )
+
+    both = json.loads(json.dumps(manifest))
+    a, b = both["detail_pages"]["pages"][:2]
+    for key in ("raw_blob_sha256", "content_sha256"):
+        a[key], b[key] = b[key], a[key]
+    with pytest.raises(ValueError, match=f"detail page {first['url']}: the manifest refers to"):
+        db.save_collection(
+            products, both, raw_pages=run.raw_pages, extra_blobs=run.raw_detail_pages
+        )
+    assert db.list_runs(limit=5) == []
+    assert first["url"] != second["url"]
+
+    db.save_collection(
+        products, manifest, raw_pages=run.raw_pages, extra_blobs=run.raw_detail_pages
+    )
+    assert len(db.list_runs(limit=5)) == 1

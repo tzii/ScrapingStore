@@ -14,7 +14,7 @@ from scrapingstore.sources.oxylabs import OxylabsAdapter
 from scrapingstore.sources.results import ScrapeRunResult
 from scrapingstore.transport.details import collect_detail_stock
 from scrapingstore.transport.http import StaticScraper
-from scrapingstore.transport.rate_limit import RobotsPolicy, RobotsRules
+from scrapingstore.transport.rate_limit import RobotsPolicy, RobotsRules, as_sent
 
 UA = "ScrapingStore/3.1 (+https://github.com/tzii/ScrapingStore)"
 
@@ -74,7 +74,12 @@ def rules(text: str) -> RobotsRules:
         # Third review: dot segments are resolved first, as the request will resolve them.
         ("User-agent: *\nDisallow: /blocked", "/sub/../blocked", False),
         ("User-agent: *\nDisallow: /blocked", "/./blocked/../blocked/x", False),
-        ("User-agent: *\nDisallow: /sub/", "/sub/../open", True),
+        # Fourth review: a literal /sub/../x (sent for /sub/%2e%2e/x) must pass as written too.
+        ("User-agent: *\nDisallow: /sub/", "/sub/../open", False),
+        # Repeated slashes are merged by many servers (nginx, Python's http.server).
+        ("User-agent: *\nDisallow: /blocked$", "//blocked", False),
+        ("User-agent: *\nDisallow: /a/b", "/a//b", False),
+        ("User-agent: *\nDisallow: /a/b", "/a/c//b", True),
         # Crawl-delay does not end the list of user agents a group applies to.
         ("User-agent: other\nCrawl-delay: 5\nUser-agent: ScrapingStore\nDisallow: /x", "/x", False),
         (
@@ -135,12 +140,39 @@ class Fetches:
         ((404, ""), True),
         ((403, ""), True),  # RFC 9309 2.3.1.3: 4xx means no rules
         ((503, ""), False),  # 2.3.1.4: 5xx means do not crawl
+        ((429, ""), False),  # fourth review: "slow down" is not "no rules"
         ((None, "ConnectionError: refused"), False),
+        ((302, ""), False),  # a redirect with no Location leads nowhere
     ],
 )
 def test_policy_follows_rfc_9309_for_http_status(answer, allowed):
     policy = RobotsPolicy(UA, fetch=Fetches(answer))
     assert policy.check("https://example.test/products").allowed is allowed
+
+
+def test_robots_redirects_are_followed_up_to_five_hops():
+    hops = Fetches((302, "/again"))
+    decision = RobotsPolicy(UA, fetch=hops).check("https://example.test/products")
+    assert not decision.allowed and "more than 5 redirects" in decision.note
+    assert len(hops.urls) == 6
+
+    class MovedOnce(Fetches):
+        def __call__(self, url: str, user_agent: str, timeout: float) -> Tuple[Optional[int], str]:
+            self.urls.append(url)
+            if url.endswith("/robots.txt"):
+                return 301, "https://cdn.example.test/rules.txt"
+            return 200, "User-agent: *\nDisallow: /products"
+
+    moved = MovedOnce((0, ""))
+    decision = RobotsPolicy(UA, fetch=moved).check("https://example.test/products")
+    assert moved.urls == ["https://example.test/robots.txt", "https://cdn.example.test/rules.txt"]
+    assert not decision.allowed
+    assert decision.note == "robots.txt parsed (redirected to https://cdn.example.test/rules.txt)"
+
+
+def test_a_byte_order_mark_does_not_hide_the_first_group():
+    """Fourth review: "\ufeffUser-agent: *" was not read as a user-agent line."""
+    assert not rules("\ufeffUser-agent: *\nDisallow: /products").allows("https://x.test/products")
 
 
 def test_policy_fetches_robots_once_per_origin():
@@ -224,6 +256,12 @@ def test_the_check_applies_to_the_url_that_would_be_sent(sample_html_bytes):
     assert not policy.check("https://shop.test/sub/../blocked").allowed
     assert not policy.check("https://shop.test/sub/%2e%2e/blocked").allowed
     assert policy.check("https://shop.test/blocked/../open").allowed
+
+    # Fourth review: %2e%2e is sent as a literal "..", which must pass as written too.
+    sub = RobotsPolicy(UA, fetch=Fetches((200, "User-agent: *\nDisallow: /sub/")))
+    assert as_sent("https://shop.test/sub/%2e%2e/open") == "https://shop.test/sub/../open"
+    assert not sub.check("https://shop.test/sub/%2e%2e/open").allowed
+    assert sub.check("https://shop.test/sub/../open").allowed  # sent as /open
 
     scraper = StaticScraper("https://shop.test/sub/../blocked", delay=0, robots=policy)
     requested: List[str] = []
@@ -309,6 +347,8 @@ def test_the_first_page_waits_the_delay_after_the_robots_request(monkeypatch, tm
     started: List[float] = []
 
     def first_page(**kwargs: Any) -> None:
+        # The scraper waits on the pacer the CLI gave it before each request.
+        assert scraper.call_args.kwargs["pacer"].wait_sync()
         started.append(time.monotonic())
         raise RuntimeError("stop after recording when page 1 would be requested")
 

@@ -193,6 +193,21 @@ def test_a_page_cannot_redirect_itself(site, redirect_markup):
     ]
 
 
+def test_a_self_redirect_to_a_forbidden_page_is_reported_as_a_redirect(site):
+    """Fourth review: robots.txt refused the target first, so the page failed as a render
+    timeout and only the robots list said why."""
+    page = f"<body>{card_html()}<script>location.href = '/blocked'</script></body>"
+    site.routes["/products"] = lambda path, count: html(page)
+    robots = RobotsPolicy(
+        UA, fetch=lambda url, ua, timeout: (200, "User-agent: *\nDisallow: /blocked")
+    )
+    run = BrowserScraper(site.url("/products"), delay=0, timeout=1, robots=robots).scrape(1)
+    assert site.paths() == ["/products"]
+    assert run.pages[0].errors == [
+        f"page redirected itself to {site.url('/blocked')} (script or meta refresh); not followed"
+    ]
+
+
 def test_sync_wrapper_directs_async_callers_to_public_async_method():
     async def active_loop():
         with pytest.raises(RuntimeError, match="scrape_async"):

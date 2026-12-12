@@ -23,7 +23,12 @@ import requests
 from scrapingstore.config import get_settings
 from scrapingstore.ledger.models import Product
 from scrapingstore.sources.results import DetailPageResult, ScrapeRunResult
-from scrapingstore.transport.rate_limit import TRANSIENT_STATUSES, RobotsPolicy, retry_delay
+from scrapingstore.transport.rate_limit import (
+    TRANSIENT_STATUSES,
+    RequestPacer,
+    RobotsPolicy,
+    retry_delay,
+)
 
 DetailCallback = Callable[[DetailPageResult, ScrapeRunResult], None]
 
@@ -180,10 +185,12 @@ def _apply(product: Product, detail: DetailPageResult, adapter: Any) -> None:
 class HttpDetailFetcher:
     """Fetch detail pages one at a time, politely, within the run's deadline.
 
-    Each request starts at least `delay` seconds after the previous one started and after its
-    response arrived (including the last listing page). Redirects are not followed: a page that moved
-    is recorded as a failure, so no request leaves the host or skips the spacing. A 429/5xx
-    cooldown (Retry-After, or exponential backoff) also delays the next product's request.
+    Requests wait on a RequestPacer: given the run's own (the CLI passes the listing
+    scraper's), each starts at least `delay` after the previous request to the site started
+    and after its response arrived, the listing pages and their cooldowns included.
+    Redirects are not followed: a page that moved is recorded as a failure, so no request
+    leaves the host or skips the spacing. A 429/5xx cooldown (Retry-After, or exponential
+    backoff) also delays the next product's request.
     """
 
     def __init__(
@@ -195,6 +202,7 @@ class HttpDetailFetcher:
         max_attempts: int = 3,
         deadline: Optional[float] = None,
         robots: Optional[RobotsPolicy] = None,
+        pacer: Optional[RequestPacer] = None,
     ) -> None:
         self.session = session
         self.robots = robots
@@ -202,7 +210,8 @@ class HttpDetailFetcher:
         self.timeout = timeout
         self.max_attempts = max_attempts
         self.deadline = deadline
-        self.next_start = time.monotonic() + delay
+        # Without the run's pacer, the first request waits `delay` from now.
+        self.pacer = pacer or RequestPacer(delay, last_start=time.monotonic())
 
     def _left(self, at: float) -> Optional[float]:
         return None if self.deadline is None else self.deadline - at
@@ -217,21 +226,14 @@ class HttpDetailFetcher:
                 outcome.reason = "robots.txt forbids the detail page"
                 return outcome
         for attempt in range(1, self.max_attempts + 1):
-            left = self._left(max(self.next_start, time.monotonic()))
-            if left is not None and left <= 0:
+            # False when the request could only start at or after the deadline, including
+            # when the wait itself overslept past it.
+            if not self.pacer.wait_sync(self.deadline):
                 outcome.errors.append("run deadline exceeded")
                 outcome.reason = "run deadline exceeded before the detail page was fetched"
                 return outcome
-            wait = self.next_start - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
             started = time.monotonic()
             left = self._left(started)
-            if left is not None and left <= 0:  # the wait itself ran past the deadline
-                outcome.errors.append("run deadline exceeded")
-                outcome.reason = "run deadline exceeded before the detail page was fetched"
-                return outcome
-            self.next_start = started + self.delay
             outcome.attempts = attempt
             request_timeout = self.timeout if left is None else max(0.001, min(self.timeout, left))
             retry_after: Optional[str] = None
@@ -239,7 +241,7 @@ class HttpDetailFetcher:
                 try:
                     response = self.session.get(url, timeout=request_timeout, allow_redirects=False)
                 finally:  # the next request also waits `delay` after this response
-                    self.next_start = max(self.next_start, time.monotonic() + self.delay)
+                    self.pacer.finished()
             except _TRANSIENT_ERRORS as exc:
                 outcome.elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
                 outcome.errors = [f"{type(exc).__name__}: {exc}"]
@@ -271,9 +273,7 @@ class HttpDetailFetcher:
                 retry_after = response.headers.get("Retry-After")
             # Transient failure: cool down before the next request to this host, whether it
             # is a retry of this page or the next product's page.
-            self.next_start = max(
-                self.next_start, time.monotonic() + retry_delay(attempt, retry_after)
-            )
+            self.pacer.cool_down(retry_delay(attempt, retry_after))
         return outcome
 
 
@@ -288,8 +288,13 @@ def collect_detail_stock(
     session: Optional[requests.Session] = None,
     on_detail: Optional[DetailCallback] = None,
     robots: Optional[RobotsPolicy] = None,
+    pacer: Optional[RequestPacer] = None,
 ) -> None:
-    """Fetch the detail page of every in-scope product and record its stock on the product."""
+    """Fetch the detail page of every in-scope product and record its stock on the product.
+
+    Pass the listing scraper's `pacer` so the first detail request keeps the spacing (and
+    any cooldown) after the last listing request.
+    """
     if not supports_detail_stock(adapter):
         run.errors.append(
             f"stock_from_details: the {getattr(adapter, 'name', 'selected')} source "
@@ -307,6 +312,7 @@ def collect_detail_stock(
         max_attempts=max_attempts,
         deadline=deadline,
         robots=robots,
+        pacer=pacer,
     )
     try:
         resolve_detail_stock(run, adapter, fetcher, on_detail=on_detail)

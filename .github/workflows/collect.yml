@@ -56,6 +56,9 @@ jobs:
           scrapingstore scrape --source itch --type static --pages 2 --delay 2 \
             --no-dashboard --no-export
           scrape=$?
+          # The feed always lists games: an empty or partial run is not the day's data.
+          python scripts/check_latest_run.py --db collected/itch/data/products.db --min-products 1
+          check=$?
           # The raw XML of exactly this run (stale pages removed, top-sellers-run.json names it).
           python scripts/export_raw_pages.py --db collected/itch/data/products.db \
             --out collected/itch/raw --name top-sellers --ext xml
@@ -66,7 +69,7 @@ jobs:
             scrapingstore diff @prev @latest 2>&1 || echo "(no earlier run to compare with)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          exit $(( scrape || export ))
+          exit $(( scrape || check || export ))
 
       - name: Sandbox control (a static store must show no changes)
         id: sandbox

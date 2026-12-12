@@ -85,23 +85,24 @@ class BrowserScraper(BaseScraper):
             if self.block_assets and request.resource_type in _BLOCKED_RESOURCE_TYPES:
                 await route.abort()
                 return
+            page_request = request.is_navigation_request() and request.frame.parent_frame is None
+            # Decided before robots.txt, so a page that redirects itself is reported as such
+            # whether or not robots.txt would also forbid where it points.
+            if page_request and self._navigation_allowed.get(request.frame.page, 0) <= 0:
+                # Not the request goto() is making (which holds the request slot): the page
+                # is navigating itself. Redirects are not followed, so neither is this.
+                self.refused_navigations.append(f"{request.frame.url} -> {request.url}")
+                self._self_redirects.setdefault(request.frame.page, request.url)
+                await route.abort("blockedbyclient")
+                return
             if self.robots is not None:
                 refusal = await asyncio.to_thread(self.robots_block, request.url)
                 if refusal:
                     self.refused_requests.append(refusal)
                     await route.abort("blockedbyclient")
                     return
-            page_request = request.is_navigation_request() and request.frame.parent_frame is None
             if page_request:
-                page = request.frame.page
-                if self._navigation_allowed.get(page, 0) <= 0:
-                    # Not the request goto() is making (which holds the request slot): the
-                    # page is navigating itself. Redirects are not followed, so neither is this.
-                    self.refused_navigations.append(f"{request.frame.url} -> {request.url}")
-                    self._self_redirects.setdefault(page, request.url)
-                    await route.abort("blockedbyclient")
-                    return
-                self._navigation_allowed[page] -= 1
+                self._navigation_allowed[request.frame.page] -= 1
             try:
                 response = await route.fetch(max_redirects=0, timeout=self.timeout * 1000)
             except PlaywrightError as exc:
@@ -129,7 +130,7 @@ class BrowserScraper(BaseScraper):
 
     async def scrape_async(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
         run = self.new_run(max_pages, "browser")
-        deadline = time.monotonic() + self.run_timeout
+        deadline = self.start_deadline()
         settings = get_settings()
         browser = None
         context = None

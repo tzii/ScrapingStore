@@ -17,6 +17,7 @@ the game's URL (whose subdomain is the seller's page name), nothing about people
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import re
@@ -105,7 +106,8 @@ def feed_price(price_raw: Optional[str], currency: str) -> ParsedPrice:
     )
     if parsed.currency != stated:
         return ParsedPrice(None, price_raw, "ambiguous", currency=stated)
-    return parsed
+    # The raw text is the feed's own <price>, not the string built to parse it.
+    return dataclasses.replace(parsed, raw=price_raw)
 
 
 def parse_feed_item(item: ET.Element, feed_url: str) -> Product:

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from typing import AsyncIterator, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -45,14 +45,24 @@ def retry_delay(attempt: int, header: Optional[str], *, backoff: Optional[float]
 ROBOTS_MAX_BYTES = 500 * 1024  # RFC 9309 2.5: parse at least 500 KiB
 
 
+ROBOTS_MAX_REDIRECTS = 5  # RFC 9309 2.3.1.2: follow at least five consecutive redirects
+
+
 def _fetch_robots_txt(url: str, user_agent: str, timeout: float) -> Tuple[Optional[int], str]:
-    """GET robots.txt; returns (HTTP status, body) or (None, error) when unreachable."""
+    """One GET of robots.txt, redirects not followed: returns (HTTP status, body), or for a
+    redirect (status, its Location), or (None, error) when unreachable."""
     try:
-        response = requests.get(url, headers={"User-Agent": user_agent}, timeout=timeout)
+        response = requests.get(
+            url, headers={"User-Agent": user_agent}, timeout=timeout, allow_redirects=False
+        )
     except requests.RequestException as exc:
         return None, f"{type(exc).__name__}: {exc}"
-    body = response.content[:ROBOTS_MAX_BYTES].decode("utf-8", errors="replace")
-    return response.status_code, body
+    if response.status_code in REDIRECT_STATUSES:
+        return response.status_code, response.headers.get("Location") or ""
+    # A UTF-8 byte order mark is not part of the first line (RFC 9309 2.2: UTF-8 text).
+    return response.status_code, response.content[:ROBOTS_MAX_BYTES].decode(
+        "utf-8-sig", errors="replace"
+    )
 
 
 _UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
@@ -146,7 +156,7 @@ class RobotsRules:
         agents: List[str] = []
         lines: List[Tuple[str, str]] = []
         has_rules = False
-        for raw in text.splitlines():
+        for raw in text.removeprefix("\ufeff").splitlines():
             line = raw.split("#", 1)[0].strip()
             if ":" not in line:
                 continue
@@ -181,11 +191,20 @@ class RobotsRules:
         return cls(tuple(rules), max(delays) if delays else None)
 
     def allows(self, url: str) -> bool:
+        """Whether url may be fetched. The path must pass as written and in each form a
+        server may serve it as: with dot segments resolved (a request can carry /sub/../x
+        literally) and with repeated slashes merged (//x is /x on many servers)."""
         parts = urlsplit(url)
-        path = _remove_dot_segments(parts.path or "/")
+        written = parts.path or "/"
+        merged = re.sub(r"/{2,}", "/", written)
+        query = f"?{parts.query}" if parts.query else ""
+        forms = (written, _remove_dot_segments(written), merged, _remove_dot_segments(merged))
+        return all(self._allows_path(path, query) for path in dict.fromkeys(forms))
+
+    def _allows_path(self, path: str, query: str) -> bool:
         if path == "/robots.txt":
             return True
-        target = _canonical(path + (f"?{parts.query}" if parts.query else ""))
+        target = _canonical(path + query)
         best: Optional[Tuple[int, bool]] = None
         for allow, pattern in self.rules:
             regex, specificity = _compile_pattern(pattern)
@@ -208,7 +227,9 @@ class RobotsPolicy:
     """robots.txt for every host a run visits, fetched once per origin and cached.
 
     Status handling follows RFC 9309 2.3.1: a 4xx (including 401/403) means no rules; a
-    5xx or a network failure means the site may not be crawled at all, so collection stops.
+    5xx, a 429, a network failure or more than five redirects means the site may not be
+    crawled at all, so collection stops. Redirects are followed hop by hop, each spaced like
+    any other request when the origin has a pacer (pace()).
     """
 
     def __init__(
@@ -224,33 +245,63 @@ class RobotsPolicy:
         self._origins: Dict[str, Tuple[Optional[RobotsRules], str, str]] = {}
         # The browser checks subresources from worker threads; one fetch per origin.
         self._lock = threading.Lock()
-        # time.monotonic() when the last robots.txt request started, so the next request to
-        # the site can keep the same spacing as every other request.
-        self.last_request_at: Optional[float] = None
+        # Origins whose robots.txt requests share a run's spacing (see pace()).
+        self._pacers: Dict[str, "RequestPacer"] = {}
+
+    @staticmethod
+    def _origin(url: str) -> str:
+        parts = urlsplit(url)
+        return f"{parts.scheme}://{parts.netloc.lower()}"
+
+    def pace(self, url: str, pacer: "RequestPacer") -> None:
+        """Space robots.txt requests for url's origin (each redirect hop included) with the
+        run's other requests to it, so the robots.txt request counts like any page."""
+        self._pacers[self._origin(as_sent(url))] = pacer
 
     def _rules_for(self, url: str) -> Tuple[Optional[RobotsRules], str, str]:
-        parts = urlsplit(url)
-        origin = f"{parts.scheme}://{parts.netloc.lower()}"
+        origin = self._origin(url)
         with self._lock:
             return self._origins.get(origin) or self._fetch_rules(origin)
 
     def _fetch_rules(self, origin: str) -> Tuple[Optional[RobotsRules], str, str]:
         if origin not in self._origins:
             robots_url = f"{origin}/robots.txt"
-            fetch = self._fetch or _fetch_robots_txt
-            self.last_request_at = time.monotonic()
-            status, body = fetch(robots_url, self.user_agent, self.timeout)
+            status, body, fetched_from = self._fetch_following_redirects(robots_url)
             entry: Tuple[Optional[RobotsRules], str]
             if status is None:
                 entry = (None, f"robots.txt unreachable ({body}); treated as disallow all")
-            elif status >= 500:
+            elif status >= 500 or status == 429:
+                # 429 asks the crawler to slow down, not "no rules": treat it like a 5xx.
                 entry = (None, f"robots.txt HTTP {status}; treated as disallow all")
             elif status >= 400:
                 entry = (RobotsRules(), f"no robots.txt (HTTP {status}); no rules")
             else:
                 entry = (RobotsRules.parse(body, self.user_agent), "robots.txt parsed")
+            if fetched_from != robots_url:
+                entry = (entry[0], f"{entry[1]} (redirected to {fetched_from})")
             self._origins[origin] = (entry[0], entry[1], robots_url)
         return self._origins[origin]
+
+    def _fetch_following_redirects(self, robots_url: str) -> Tuple[Optional[int], str, str]:
+        """Fetch robots.txt, following redirects one hop at a time; each hop is a request of
+        its own, spaced by the origin's pacer when it has one. Returns (status, body, URL)."""
+        fetch = self._fetch or _fetch_robots_txt
+        pacer = self._pacers.get(self._origin(robots_url))
+        url = robots_url
+        for _hop in range(ROBOTS_MAX_REDIRECTS + 1):
+            if pacer is not None:
+                pacer.wait_sync()
+            try:
+                status, body = fetch(url, self.user_agent, self.timeout)
+            finally:
+                if pacer is not None:
+                    pacer.finished()
+            if status not in REDIRECT_STATUSES:
+                return status, body, url
+            if not body.strip():
+                return None, f"HTTP {status} redirect without a Location", url
+            url = urljoin(url, body.strip())
+        return None, f"more than {ROBOTS_MAX_REDIRECTS} redirects", url
 
     def check(self, url: str) -> RobotsDecision:
         url = as_sent(url)
@@ -286,6 +337,8 @@ class RequestPacer:
     def __init__(self, delay: float, *, last_start: Optional[float] = None) -> None:
         self.delay = max(0.0, delay)
         self.next_start = 0.0 if last_start is None else last_start + self.delay
+        self._last_start = last_start
+        self._last_end: Optional[float] = None
         self._lock = threading.Lock()
         self._sync_lock = threading.Lock()
         self._async_lock: Optional[asyncio.Lock] = None
@@ -299,7 +352,16 @@ class RequestPacer:
     def finished(self) -> None:
         """Record that a request's response is complete: the next one waits `delay` from now."""
         with self._lock:
-            self.next_start = max(self.next_start, time.monotonic() + self.delay)
+            self._last_end = time.monotonic()
+            self.next_start = max(self.next_start, self._last_end + self.delay)
+
+    def raise_delay(self, delay: float) -> None:
+        """Use a longer delay from now on, counted from the last request too (Crawl-delay)."""
+        with self._lock:
+            self.delay = max(self.delay, delay)
+            for at in (self._last_start, self._last_end):
+                if at is not None:
+                    self.next_start = max(self.next_start, at + self.delay)
 
     def _wait_needed(self, deadline: Optional[float]) -> Optional[float]:
         """Seconds still to wait (0 = go now), or None when the start would pass the deadline."""
@@ -312,7 +374,8 @@ class RequestPacer:
 
     def _started(self) -> None:
         with self._lock:
-            self.next_start = max(self.next_start, time.monotonic() + self.delay)
+            self._last_start = time.monotonic()
+            self.next_start = max(self.next_start, self._last_start + self.delay)
 
     def wait_sync(self, deadline: Optional[float] = None) -> bool:
         """Block until a request may start, and claim the slot; False if the deadline wins."""
