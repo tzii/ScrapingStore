@@ -243,6 +243,13 @@ class ScrapeRunResult:
         return payload
 
 
+def _category_set(product: Product) -> frozenset[str]:
+    """The product's category tags, order ignored; the single category when no list is set."""
+    if product.categories is not None:
+        return frozenset(product.categories)
+    return frozenset([product.category]) if product.category else frozenset()
+
+
 def clean_products(products: List[Product], warnings: Optional[List[str]] = None) -> List[Product]:
     """Normalize observations without inventing prices or collapsing distinct identities."""
     cleaned: List[Product] = []
@@ -254,7 +261,9 @@ def clean_products(products: List[Product], warnings: Optional[List[str]] = None
         previous = seen.get(product.source_key)
         if previous is not None:
             fields = ("name", "price", "currency", "availability", "product_url")
-            if any(getattr(previous, key) != getattr(product, key) for key in fields):
+            if any(getattr(previous, key) != getattr(product, key) for key in fields) or (
+                _category_set(previous) != _category_set(product)
+            ):
                 message = (
                     f"Conflicting observations for identity {product.source_key}; kept the first"
                 )
