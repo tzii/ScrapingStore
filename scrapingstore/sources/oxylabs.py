@@ -105,10 +105,14 @@ def _extract_rating(card: Tag) -> Optional[float]:
 
 
 def parse_card(card: Tag, listing_url: str) -> Product:
-    title = card.find("h4")
-    name = _visible_text(title) if isinstance(title, Tag) else ""
-    if not isinstance(title, Tag) or not name:
+    shown_titles = [
+        (element, text)
+        for element in card.find_all("h4")
+        if _rendered(element) and (text := _visible_text(element))
+    ]
+    if not shown_titles:
         raise ValueError("missing product title")
+    title, name = shown_titles[0]
     price = extract_price(card)
     link = card.select_one("a.card-header[href]") or title.find_parent("a", href=True)
     product_url = None
@@ -123,15 +127,27 @@ def parse_card(card: Tag, listing_url: str) -> Product:
             if parsed.query:
                 source_id = None
 
-    # Machine-readable values are read as given; text counts only where it is shown.
+    # Machine-readable values are read as given; text counts only where it is shown. Every
+    # stock signal on the card must agree.
     stated = [
         str(el.get("data-availability") or el.get("content") or "")
         or (_visible_text(el) if _rendered(el) else "")
         for el in card.select("[data-availability], .availability, [itemprop='availability']")
     ]
-    raw_availability = next((value for value in stated if value), "")
-    if raw_availability:
-        availability, reason = availability_signal(raw_availability)
+    values = list(dict.fromkeys(value for value in stated if value))
+    raw_availability = "; ".join(values)
+    if values:
+        signals = {availability_signal(value) for value in values}
+        definite = {verdict for verdict, _ in signals if verdict != "Unknown"}
+        if len(definite) > 1:
+            availability, reason = "Unknown", "conflicting availability signals"
+        elif definite and all(
+            verdict != "Unknown" or why == "no explicit availability signal"
+            for verdict, why in signals
+        ):
+            availability, reason = definite.pop(), None
+        else:
+            availability, reason = availability_signal(raw_availability)
     else:
         # No stock field on the card. Purchase buttons are shown whether or not the item
         # is in stock, so they are not evidence: record Unknown rather than guess.
@@ -195,7 +211,7 @@ def parse_page(content: Union[str, bytes], url: str, number: int) -> PageResult:
 
 _SCHEMA_AVAILABILITY = {"instock": "In Stock", "outofstock": "Out of Stock"}
 _HIDING_STYLE = re.compile(
-    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\s*(?:!important)?\s*(?:;|$)",
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\s*(?:!\s*important)?\s*(?:;|$)",
     re.IGNORECASE,
 )
 _NOT_RENDERED = {"template", "noscript", "script", "style", "head", "title"}
