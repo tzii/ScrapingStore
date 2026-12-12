@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Stock is no longer guessed from "Add to Basket".** The sandbox shows that button on every card, so 3.0 saved every listed product as In Stock: 32 of 64 were wrong on pages 1-2 (16 of 32 on page 1). Listing cards without a stock field now save `Unknown` with the reason, and button text is never read as stock. Names and stock text on a card are read only from what the markup shows (the first shown title names the product, and the link around it, else a shown link inside it, else a shown header link identifies it; links that disagree, or a `data-product-id` that disagrees with the link, reject the card), and every stock statement on a card must agree, or stock is `Unknown`: a machine-readable value such as `data-availability` counts separately from the text the same element shows, and the card element's own attributes count too. Negated, conditional and future phrases ("No longer in stock", "Notify me when back in stock", "In stock tomorrow", "Preorder - back in stock next week") are never read as In Stock, and a negated negative ("No longer out of stock") is `Unknown`.
+- **Categories are kept as a list.** 3.0 joined a card's tags into one string (`Action Platformer 3D`), matching 0 of 64 products. Products and observations now store every tag in `categories` (a JSON column, added to existing databases automatically); `category` is the first tag.
+
+### Added
+- `scrape --stock-from-details` reads stock from each product's detail page, one request per product URL spaced by `--delay`. Stock is set only when the page's title names the product and its `og:availability` agrees with the visible text (text the markup hides, including hidden parts inside a shown element, does not count, and all visible availability texts must agree). Redirects are not followed, a 429/5xx cooldown also delays the next product, and no request starts, or is used, after `--run-timeout`. Repeated cards share one request; the detail record follows the first card. The pages are archived, and `reparse` applies the same rules to what the run recorded: a failed or unarchived page stays `Unknown` and keeps the run partial. `--json-progress` streams a `detail` event per page.
+- `smells` warns when most stock values came from purchase-button text (`stock_from_button_text`), which flags runs saved by 3.0.
+- `reparse` reports stock and category differences.
+- Ground-truth fixtures for sandbox listing pages 1-2 and all 64 detail pages, with a test that compares every parsed field (`tests/test_sandbox_ground_truth.py`).
+
+### Changed
+- Parser version 3.1. The quality gate compares stock coverage only with earlier runs that read stock the same way (same parser version and stock source), so the stock change above is not reported as selector drift; price, image and identity coverage still use every earlier complete run.
+- `diff` reports a change of category tags (any tag added or removed); runs saved before every tag was kept are compared on their one category.
+- A product repeated within a run with different category tags is reported as conflicting (the run is partial), like a repeat with a different price or stock.
+- `smells` also flags stock taken from purchase text joined with other controls (`Add to Basket View details`).
+
 ## [3.0.0] - 2026-11-25
 
 ### Major Upgrades

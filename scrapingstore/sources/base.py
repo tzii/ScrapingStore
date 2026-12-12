@@ -34,9 +34,7 @@ class SourceAdapter(Protocol):
 
     def page_url(self, base_url: str, number: int) -> str: ...
 
-    def parse_page(
-        self, content: Union[str, bytes], url: str, number: int
-    ) -> "PageResult": ...
+    def parse_page(self, content: Union[str, bytes], url: str, number: int) -> "PageResult": ...
 
 
 def default_page_url(base_url: str, number: int) -> str:
@@ -82,9 +80,7 @@ def parse_price(raw: Optional[str], *, allow_currencies: Tuple[str, ...] = ("EUR
         if currency not in allow_currencies:
             return ParsedPrice(None, raw, "unsupported", currency=currency)
 
-    text = re.sub(
-        r"^(?:€|\$|£|EUR|USD|GBP)\s*|\s*(?:€|\$|£|EUR|USD|GBP)$", "", text
-    ).strip()
+    text = re.sub(r"^(?:€|\$|£|EUR|USD|GBP)\s*|\s*(?:€|\$|£|EUR|USD|GBP)$", "", text).strip()
 
     patterns = (
         r"\d+(?:[.,]\d{2})?",
@@ -112,24 +108,58 @@ def parse_price(raw: Optional[str], *, allow_currencies: Tuple[str, ...] = ("EUR
     )
 
 
+_PURCHASE_PHRASE = r"add to (?:basket|cart|bag)|buy(?: it)? now|order now|purchase"
+PURCHASE_BUTTON_TEXT = re.compile(rf"^(?:\s*(?:{_PURCHASE_PHRASE})\s*)+$", re.IGNORECASE)
+PURCHASE_PHRASE = re.compile(rf"\b(?:{_PURCHASE_PHRASE})\b", re.IGNORECASE)
+
+
+# "When back in stock", "in stock soon", "in stock tomorrow", "Preorder - back in stock next
+# week": these say when an item might be in stock, not that it is now.
+_CONDITIONAL_STOCK = re.compile(
+    r"\b(?:when|once|until|till|if|unless|will|would|expected|expecting|notify|alert|email|due"
+    r"|pre-?order(?:ed|s)?|back-?order(?:ed|s)?|coming|awaiting)\b[^.;!?|]*?\bin[\s-]?stock\b"
+    r"|\bin[\s-]?stock\s+(?:soon|again|shortly|later|tomorrow|next|by|after|from|on|within"
+    r"|around|early|late|this|in\s+\d)\b"
+)
+# "No longer out of stock", "not sold out": a negated negative is not a clear statement.
+_NEGATED_OUT = re.compile(
+    r"(?:\b(?:not|no|never)\b|n['\u2019]t\b)(?:\s+\w+){0,2}?\s+"
+    r"(?:out[\s-]of[\s-]stock|outofstock|sold[\s-]out|unavailable)\b"
+)
+# "Not in stock", "no longer in stock", "not currently in stock", "isn't in stock".
+_NEGATED_STOCK = re.compile(
+    r"(?:\b(?:not|no|never)\b|n['\u2019]t\b)(?:\s+\w+){0,2}?\s+in[\s-]?stock\b"
+)
+_OUT_OF_STOCK = re.compile(r"\b(?:out[\s-]of[\s-]stock|outofstock|unavailable|sold[\s-]out)\b")
+_IN_STOCK = re.compile(r"\bin[\s-]?stock\b")
+
+
 def availability_signal(text: str) -> Tuple[str, Optional[str]]:
-    """Classify availability text while flagging contradictions explicitly."""
+    """Classify explicit availability text while flagging contradictions explicitly.
+
+    Purchase buttons ("Add to Basket") are not evidence of stock: stores show them on
+    every card, in stock or not, so they never count as a positive signal. Negated
+    phrases ("no longer in stock") count as out of stock, and conditional ones ("notify me
+    when back in stock", "in stock soon") are not evidence that the item is in stock now.
+    """
     lower = text.casefold()
-    negative = bool(
-        re.search(
-            r"\b(not in stock|out of stock|unavailable|sold out|outofstock)\b", lower
-        )
-    )
-    remaining = re.sub(r"not in stock|out of stock|outofstock", "", lower)
-    positive = bool(
-        re.search(r"\bin stock\b|\binstock\b|\badd to (basket|cart)\b", remaining)
-    )
+    if _NEGATED_OUT.search(lower):
+        return "Unknown", "availability text negates an out-of-stock statement"
+    conditional = bool(_CONDITIONAL_STOCK.search(lower))
+    remaining = _CONDITIONAL_STOCK.sub(" ", lower)
+    negative = bool(_NEGATED_STOCK.search(remaining) or _OUT_OF_STOCK.search(remaining))
+    remaining = _OUT_OF_STOCK.sub(" ", _NEGATED_STOCK.sub(" ", remaining))
+    positive = bool(_IN_STOCK.search(remaining))
     if positive and negative:
         return "Unknown", "conflicting availability signals"
     if negative:
         return "Out of Stock", None
+    if positive and conditional:
+        return "Unknown", "conflicting availability signals"
     if positive:
         return "In Stock", None
+    if conditional:
+        return "Unknown", "availability text only says when it may be in stock"
     return "Unknown", "no explicit availability signal"
 
 

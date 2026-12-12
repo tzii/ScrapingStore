@@ -56,9 +56,7 @@ def test_generate_dashboard_escapes_script_terminators(tmp_path, db_manager):
 
 def test_generate_dashboard_supports_filename_only(tmp_path, db_manager, monkeypatch):
     """A destination without a parent directory should be valid."""
-    db_manager.save_products(
-        [Product(name="Product", source_url="https://example.test", price=1)]
-    )
+    db_manager.save_products([Product(name="Product", source_url="https://example.test", price=1)])
     monkeypatch.chdir(tmp_path)
 
     result = generate_dashboard(db_manager, output_path="dashboard.html")

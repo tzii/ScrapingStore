@@ -52,9 +52,7 @@ def test_partial_runs_compare_common_keys_and_keep_one_sided_observations(db_man
         ),
     ]
     db_manager.save_collection(old, manifest(products_accepted=3))
-    db_manager.save_collection(
-        new, manifest("new", status="partial", products_accepted=3)
-    )
+    db_manager.save_collection(new, manifest("new", status="partial", products_accepted=3))
     response = invoke(db_manager, ["compare-runs", "run-1", "new"])
     assert response.exit_code == 0, response.output
     result = json.loads(response.stdout)
@@ -102,9 +100,7 @@ def test_empty_different_scope_and_unknown_evidence_remain_explicit():
     )
     assert result["changes"] == []
     assert result["summary"]["only_in_old"] == 1
-    assert any(
-        "different collection scopes" in message for message in result["warnings"]
-    )
+    assert any("different collection scopes" in message for message in result["warnings"])
     result = compare_observations(
         manifest(),
         manifest("new"),
@@ -126,3 +122,28 @@ def test_equal_names_do_not_match_different_sources_and_url_identities_do_match(
     new = product(source_id=None, price=15)
     result = compare_observations(manifest(), manifest("new"), [old], [new])
     assert result["summary"]["changed"] == 1
+
+
+def test_a_change_of_tags_is_a_change():
+    """Fourth review: ["Action", "RPG"] -> ["Action", "Racing"] was reported as unchanged."""
+    from comparison import format_diff_summary
+
+    old = product(categories=["Action", "RPG"])
+    new = product(categories=["Action", "Racing"])
+    result = compare_observations(manifest(), manifest("new"), [old], [new])
+    assert result["summary"]["changed"] == 1
+    assert result["changes"][0]["changes"] == {
+        "categories": {"old": ["Action", "RPG"], "new": ["Action", "Racing"]}
+    }
+    assert "categories Action, RPG -> Action, Racing" in format_diff_summary(result)
+
+    reordered = product(categories=["RPG", "Action"])
+    same = compare_observations(manifest(), manifest("new"), [old], [reordered])
+    assert same["summary"]["changed"] == 0
+
+    # A row saved before every tag was kept is compared on its one category.
+    legacy = product(category="Action")
+    assert (
+        compare_observations(manifest(), manifest("new"), [legacy], [new])["summary"]["changed"]
+        == 0
+    )

@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -26,6 +26,9 @@ jobs:
 
       - name: Lint with Ruff
         run: ruff check scrapingstore tests scripts
+
+      - name: Check formatting with Ruff
+        run: ruff format --check scrapingstore tests scripts
 
       - name: Type check with Mypy
         run: mypy scrapingstore
@@ -41,8 +44,8 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Build distribution
@@ -64,7 +67,7 @@ jobs:
           cp scripts/wheel_smoke.py "$RUNNER_TEMP/wheel-work/smoke.py"
           cd "$RUNNER_TEMP/wheel-work"
           PATH="$BIN:$PATH" "$BIN/python" -I smoke.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: distributions-${{ matrix.os }}-${{ matrix.python }}
           path: dist/*

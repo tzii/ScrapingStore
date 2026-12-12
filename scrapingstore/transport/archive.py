@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from scrapingstore import PARSER_VERSION
@@ -12,7 +12,16 @@ from scrapingstore.ledger.database import HISTORY_VERSION, DatabaseManager
 from scrapingstore.ledger.models import Product
 from scrapingstore.sources.base import SourceAdapter
 from scrapingstore.sources.oxylabs import OxylabsAdapter
-from scrapingstore.sources.results import PageResult, ScrapeRunResult, clean_products
+from scrapingstore.sources.results import (
+    PageResult,
+    ScrapeRunResult,
+    clean_products,
+)
+from scrapingstore.transport.details import (
+    FetchOutcome,
+    resolve_detail_stock,
+    supports_detail_stock,
+)
 
 
 class ArchiveTransport:
@@ -28,9 +37,7 @@ class ArchiveTransport:
             raise ValueError(f"Collection run {run_id!r} was not found")
         page_records = self.db.get_run_pages(run_id)
         if not page_records:
-            raise ValueError(
-                f"Collection run {run_id!r} has no archived page records to reparse"
-            )
+            raise ValueError(f"Collection run {run_id!r} has no archived page records to reparse")
 
         started_raw = str(manifest["started_at"])
         if started_raw.endswith("Z"):
@@ -73,12 +80,63 @@ class ArchiveTransport:
             replayed.pages.append(page)
 
         if blobs_found == 0:
-            raise ValueError(
-                f"Collection run {run_id!r} has no archived raw HTML blobs to reparse"
-            )
+            raise ValueError(f"Collection run {run_id!r} has no archived raw HTML blobs to reparse")
 
         replayed.finish(str(manifest.get("stop_reason", "source_end")))
+        self._replay_detail_pages(manifest, replayed)
         return replayed
+
+    def _replay_detail_pages(self, manifest: Dict[str, Any], replayed: ScrapeRunResult) -> None:
+        """Re-read stock from the archived detail pages of a --stock-from-details run.
+
+        Uses the same policy as collection (`resolve_detail_stock`), fed with what the
+        original run recorded instead of the network: a recorded failure stays a failure, a
+        page whose HTML was not kept is reported as missing from the archive, and a product
+        the original run never looked up gets no stock.
+        """
+        section = manifest.get("detail_pages")
+        if not isinstance(section, dict):
+            return
+        recorded: Dict[str, Dict[str, Any]] = {}
+        for entry in section.get("pages", []):
+            url = str(entry.get("url") or "")
+            if url and url not in recorded and entry.get("status") != "skipped":
+                recorded[url] = entry
+        can_parse = supports_detail_stock(self.adapter)
+
+        def from_archive(url: str) -> FetchOutcome:
+            entry = recorded.get(url)
+            if entry is None:
+                return FetchOutcome(
+                    errors=["not_recorded: the original run has no detail page for this URL"],
+                    reason="the original run did not read this product's detail page",
+                )
+            outcome = FetchOutcome(
+                http_status=entry.get("http_status"),
+                attempts=int(entry.get("attempts") or 0),
+                elapsed_ms=0.0,
+            )
+            if entry.get("status") != "success":
+                outcome.errors = [str(e) for e in entry.get("errors") or []] or ["no response"]
+                outcome.reason = entry.get("failure_reason")
+                return outcome
+            sha = entry.get("raw_blob_sha256")
+            raw = self.db.get_raw_blob(str(sha)) if sha else None
+            if raw is None:
+                outcome.errors = ["raw_blob_missing: detail page HTML was not archived"]
+                outcome.reason = "archived detail page missing"
+            elif not can_parse:
+                outcome.errors = [f"the {self.adapter.name} parser cannot read detail pages"]
+                outcome.reason = "no detail-page parser for this source"
+            else:
+                outcome.content = raw
+            return outcome
+
+        resolve_detail_stock(replayed, self.adapter, from_archive)
+
+
+def _category_tags(p: Product) -> List[str]:
+    return list(p.categories or ([p.category] if p.category else []))
 
 
 def _has_real_image(p: Product) -> bool:
@@ -107,6 +165,7 @@ def reparse_run(
     prices_recovered = 0
     prices_changed = 0
     availability_changed = 0
+    categories_changed = 0
 
     for key, new_p in new_by_key.items():
         old_p = old_by_key.get(key)
@@ -122,6 +181,8 @@ def reparse_run(
             prices_changed += 1
         if old_p.availability != new_p.availability:
             availability_changed += 1
+        if _category_tags(old_p) != _category_tags(new_p):
+            categories_changed += 1
 
     committed_run_id: Optional[str] = None
     if apply:
@@ -130,7 +191,12 @@ def reparse_run(
             prod.last_run_id = replayed.run_id
         replayed.accepted_products = len(new_products)
         manifest = {**replayed.manifest(), "history_version": HISTORY_VERSION}
-        db.save_collection(new_products, manifest, raw_pages=replayed.raw_pages)
+        db.save_collection(
+            new_products,
+            manifest,
+            raw_pages=replayed.raw_pages,
+            extra_blobs=replayed.raw_detail_pages,
+        )
         committed_run_id = replayed.run_id
 
     return {
@@ -145,6 +211,7 @@ def reparse_run(
             "prices_recovered": prices_recovered,
             "prices_changed": prices_changed,
             "availability_changed": availability_changed,
+            "categories_changed": categories_changed,
         },
         "applied": apply,
         "new_run_id": committed_run_id,

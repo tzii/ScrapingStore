@@ -19,10 +19,16 @@ def _price(product: Product) -> Dict[str, Any]:
 
 def _changes(old: Product, new: Product) -> Dict[str, Any]:
     changes: Dict[str, Any] = {}
-    for field in ("name", "availability", "category"):
+    for field in ("name", "availability"):
         before, after = getattr(old, field), getattr(new, field)
         if before != after:
             changes[field] = {"old": before, "new": after}
+    if old.categories is not None and new.categories is not None:
+        # Every tag counts, in any order; rows saved before 3.1 only have the first tag.
+        if set(old.categories) != set(new.categories):
+            changes["categories"] = {"old": old.categories, "new": new.categories}
+    elif old.category != new.category:
+        changes["category"] = {"old": old.category, "new": new.category}
     before_price, after_price = _price(old), _price(new)
     if (
         before_price["value"] != after_price["value"]
@@ -32,11 +38,7 @@ def _changes(old: Product, new: Product) -> Dict[str, Any]:
         delta = None
         delta_minor = None
         percent = None
-        if (
-            old.price is not None
-            and new.price is not None
-            and old.currency == new.currency
-        ):
+        if old.price is not None and new.price is not None and old.currency == new.currency:
             difference = Decimal(str(new.price)) - Decimal(str(old.price))
             delta = float(difference)
             if old.price_minor is not None and new.price_minor is not None:
@@ -60,12 +62,8 @@ def compare_observations(
     new_products: List[Product],
 ) -> Dict[str, Any]:
     """Compare stable source keys in argument order, preserving epistemic honesty."""
-    old = {
-        p.source_key: p for p in old_products if p.identity_kind in ("native", "url")
-    }
-    new = {
-        p.source_key: p for p in new_products if p.identity_kind in ("native", "url")
-    }
+    old = {p.source_key: p for p in old_products if p.identity_kind in ("native", "url")}
+    new = {p.source_key: p for p in new_products if p.identity_kind in ("native", "url")}
     matched = sorted(old.keys() & new.keys())
     changed = []
     price_drops = 0
@@ -77,9 +75,7 @@ def compare_observations(
         changes = _changes(old[key], new[key])
         if changes:
             item_name = new[key].name
-            changed.append(
-                {"source_key": key, "name": item_name, "changes": changes}
-            )
+            changed.append({"source_key": key, "name": item_name, "changes": changes})
             if "price" in changes and changes["price"]["delta"] is not None:
                 if changes["price"]["delta"] < 0:
                     price_drops += 1
@@ -97,9 +93,7 @@ def compare_observations(
         "Only observations are compared; one-sided products are not additions, "
         "removals or stock changes. Unknown prices never imply a zero price."
     ]
-    if any(
-        run.get("status") not in ("complete", "empty") for run in (old_run, new_run)
-    ):
+    if any(run.get("status") not in ("complete", "empty") for run in (old_run, new_run)):
         warnings.append(
             "At least one run is incomplete or degraded; comparisons cover accepted observations only."
         )
@@ -158,6 +152,12 @@ def format_diff_summary(diff: Dict[str, Any], *, max_rows: int = 15) -> str:
             parts.append(f"stock {a['old']} -> {a['new']}")
         if "name" in ch:
             parts.append(f"renamed from {ch['name']['old']!r}")
+        if "categories" in ch:
+            c = ch["categories"]
+            parts.append(f"categories {', '.join(c['old'])} -> {', '.join(c['new'])}")
+        if "category" in ch:
+            c = ch["category"]
+            parts.append(f"category {c['old'] or '—'} -> {c['new'] or '—'}")
         lines.append(f"  - {entry.get('name') or entry['source_key']}: " + "; ".join(parts))
     if len(diff["changes"]) > max_rows:
         lines.append(f"  ... and {len(diff['changes']) - max_rows} more changes")

@@ -69,9 +69,7 @@ class StaticScraper(BaseScraper):
             run.finish("cancelled")
             raise
         return run.finish(
-            "page_limit"
-            if max_pages and max_pages <= self.page_budget
-            else "page_budget"
+            "page_limit" if max_pages and max_pages <= self.page_budget else "page_budget"
         )
 
     def _get_page(self, number: int, deadline: float) -> PageResult:

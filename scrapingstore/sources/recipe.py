@@ -53,9 +53,7 @@ class JsonLdAdapter:
     def page_url(self, base_url: str, number: int) -> str:
         return default_page_url(base_url, number)
 
-    def parse_page(
-        self, content: Union[str, bytes], url: str, number: int
-    ) -> PageResult:
+    def parse_page(self, content: Union[str, bytes], url: str, number: int) -> PageResult:
         raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
         soup = BeautifulSoup(raw_bytes.decode("utf-8", errors="replace"), "html.parser")
         scripts = soup.select("script[type='application/ld+json']")
@@ -75,9 +73,7 @@ class JsonLdAdapter:
 
         if not items:
             result.status = "failed"
-            result.errors.append(
-                "layout_unrecognized: no Schema.org Product JSON-LD found"
-            )
+            result.errors.append("layout_unrecognized: no Schema.org Product JSON-LD found")
             return result
 
         for idx, item in enumerate(items):
@@ -113,7 +109,9 @@ class JsonLdAdapter:
                         rating = float(rating_obj["ratingValue"])
                     except (TypeError, ValueError):
                         rating = None
-                category = item.get("category")
+                raw_category = item.get("category")
+                category_list = raw_category if isinstance(raw_category, list) else [raw_category]
+                categories = [str(c).strip() for c in category_list if c and str(c).strip()]
                 result.products.append(
                     Product(
                         name=name,
@@ -128,7 +126,8 @@ class JsonLdAdapter:
                         source_id=str(sku) if sku else None,
                         product_url=str(prod_url) if prod_url else None,
                         image_url=urljoin(url, str(img)) if img else None,
-                        category=str(category) if category else None,
+                        category=categories[0] if categories else None,
+                        categories=categories or None,
                         rating=rating,
                         parser_version=PARSER_VERSION,
                     )
@@ -138,17 +137,15 @@ class JsonLdAdapter:
                 result.rejected_cards += 1
 
         next_link = soup.select_one("a[rel~='next']")
-        result.source_end = bool(
-            next_link is None or next_link.get("aria-disabled") == "true"
-        )
+        result.source_end = bool(next_link is None or next_link.get("aria-disabled") == "true")
         result.status = (
             "partial"
             if result.errors and result.products
-            else "failed" if result.errors else "success"
+            else "failed"
+            if result.errors
+            else "success"
         )
-        evidence = [
-            (p.source_id, p.product_url, p.name, p.price_raw) for p in result.products
-        ]
+        evidence = [(p.source_id, p.product_url, p.name, p.price_raw) for p in result.products]
         if evidence:
             result.fingerprint = hashlib.sha256(
                 json.dumps(evidence, sort_keys=True).encode()
@@ -206,9 +203,7 @@ class RecipeAdapter:
     def page_url(self, base_url: str, number: int) -> str:
         return default_page_url(base_url, number)
 
-    def parse_page(
-        self, content: Union[str, bytes], url: str, number: int
-    ) -> PageResult:
+    def parse_page(self, content: Union[str, bytes], url: str, number: int) -> PageResult:
         raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
         soup = BeautifulSoup(raw_bytes.decode("utf-8", errors="replace"), "html.parser")
         cards = soup.select(self.card_selector)
@@ -247,15 +242,18 @@ class RecipeAdapter:
                     if link_el and link_el.get("href"):
                         prod_url = urljoin(url, str(link_el["href"]))
                 source_id = (
-                    str(card.get(self.id_attr))
-                    if self.id_attr and card.get(self.id_attr)
-                    else None
+                    str(card.get(self.id_attr)) if self.id_attr and card.get(self.id_attr) else None
                 )
-                category = None
-                if self.category_selector:
-                    cat_el = card.select_one(self.category_selector)
-                    if cat_el:
-                        category = cat_el.get_text(" ", strip=True) or None
+                categories = [
+                    text
+                    for text in (
+                        el.get_text(" ", strip=True)
+                        for el in (
+                            card.select(self.category_selector) if self.category_selector else []
+                        )
+                    )
+                    if text
+                ]
                 result.products.append(
                     Product(
                         name=title_el.get_text(" ", strip=True),
@@ -270,7 +268,8 @@ class RecipeAdapter:
                         source_id=source_id,
                         product_url=prod_url,
                         image_url=extract_image_url(card, url),
-                        category=category,
+                        category=categories[0] if categories else None,
+                        categories=categories or None,
                         parser_version=PARSER_VERSION,
                     )
                 )
@@ -281,11 +280,11 @@ class RecipeAdapter:
         result.status = (
             "partial"
             if result.errors and result.products
-            else "failed" if result.errors else "success"
+            else "failed"
+            if result.errors
+            else "success"
         )
-        evidence = [
-            (p.source_id, p.product_url, p.name, p.price_raw) for p in result.products
-        ]
+        evidence = [(p.source_id, p.product_url, p.name, p.price_raw) for p in result.products]
         if evidence:
             result.fingerprint = hashlib.sha256(
                 json.dumps(evidence, sort_keys=True).encode()
