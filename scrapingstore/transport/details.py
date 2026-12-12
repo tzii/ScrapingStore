@@ -207,8 +207,9 @@ class HttpDetailFetcher:
                 outcome.errors.append("run deadline exceeded")
                 outcome.reason = "run deadline exceeded before the detail page was fetched"
                 return outcome
-            wait = self.next_start - time.monotonic()
-            if wait > 0:
+            # Windows timers can wake a fraction of a millisecond before the monotonic clock
+            # says the wait is over, so check again rather than start early.
+            while (wait := self.next_start - time.monotonic()) > 0:
                 time.sleep(wait)
             started = time.monotonic()
             left = self._left(started)
