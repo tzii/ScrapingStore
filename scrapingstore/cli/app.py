@@ -87,18 +87,20 @@ def _create_scraper(
 
 def _diagnose_errors(run: ScrapeRunResult) -> list[str]:
     hints: list[str] = []
-    all_errors = list(run.errors) + [
-        err for page in run.pages for err in page.errors
-    ]
+    all_errors = list(run.errors) + [err for page in run.pages for err in page.errors]
     joined = " ".join(all_errors).lower()
     if "executable doesn't exist" in joined or "setup_or_browser_error" in run.stop_reason:
         hints.append("Chromium missing? Run: playwright install chromium (or use --type static)")
     if "http 403" in joined or "http 401" in joined:
         hints.append("Access denied (401/403). Check robots.txt and USER_AGENT in .env.")
     if "http 429" in joined:
-        hints.append("Rate limited (HTTP 429). Increase --delay and verify Crawl-delay via `scrapingstore doctor`.")
+        hints.append(
+            "Rate limited (HTTP 429). Increase --delay and verify Crawl-delay via `scrapingstore doctor`."
+        )
     if "layout_unrecognized" in joined:
-        hints.append("No product cards matched. Try --type browser or run `scrapingstore doctor --probe`.")
+        hints.append(
+            "No product cards matched. Try --type browser or run `scrapingstore doctor --probe`."
+        )
     if run.degraded_reasons:
         hints.append("Quality gate flagged parser drift: " + "; ".join(run.degraded_reasons))
     return hints
@@ -203,9 +205,7 @@ def _publish_collection(
         if dashboard:
             _generate_pipeline_dashboard(db)
     elif export or dashboard:
-        typer.echo(
-            "Automatic publication skipped. Partial/degraded runs require --allow-partial."
-        )
+        typer.echo("Automatic publication skipped. Partial/degraded runs require --allow-partial.")
     if run.status == "partial":
         raise typer.Exit(code=2)
     if run.status == "degraded":
@@ -246,14 +246,10 @@ def scrape(
         "--recipe",
         help="Path to a declarative TOML store recipe",
     ),
-    url: Optional[str] = typer.Option(
-        None, "--url", help="Override target base URL"
-    ),
+    url: Optional[str] = typer.Option(None, "--url", help="Override target base URL"),
     pages: Optional[int] = typer.Option(10, min=1, help="Max pages to scrape"),
     all_pages: bool = typer.Option(False, "--all", help="Scrape all available pages"),
-    delay: float = typer.Option(
-        1.0, min=0.0, help="Per-host spacing delay in seconds"
-    ),
+    delay: float = typer.Option(1.0, min=0.0, help="Per-host spacing delay in seconds"),
     export: bool = typer.Option(True, help="Export to Power BI CSV after scraping"),
     dashboard: bool = typer.Option(True, help="Build the HTML report after scraping"),
     allow_partial: bool = typer.Option(
@@ -265,9 +261,7 @@ def scrape(
     json_progress: bool = typer.Option(
         False, "--json-progress", help="Stream per-page progress as NDJSON to stdout"
     ),
-    page_budget: int = typer.Option(
-        200, min=1, help="Hard page budget, including --all"
-    ),
+    page_budget: int = typer.Option(200, min=1, help="Hard page budget, including --all"),
     run_timeout: float = typer.Option(1800, min=1, help="Run deadline in seconds"),
 ):
     """Collect product pages, check the result, save the run and build the report."""
@@ -354,12 +348,8 @@ def scrape(
 @app.command()
 def demo(
     epochs: int = typer.Option(5, min=2, max=5, help="Number of simulated epochs (2-5)"),
-    docs: bool = typer.Option(
-        False, "--docs", help="Write the report to docs/ instead of data/"
-    ),
-    open_browser: bool = typer.Option(
-        False, "--open", help="Open the report in your browser"
-    ),
+    docs: bool = typer.Option(False, "--docs", help="Write the report to docs/ instead of data/"),
+    open_browser: bool = typer.Option(False, "--open", help="Open the report in your browser"),
 ):
     """Collect a simulated store several times and build its report (no network needed)."""
     settings = get_settings()
@@ -463,8 +453,7 @@ def inspect_run(
         payload: Dict[str, Any] = {"run": manifest}
         if products:
             payload["products"] = [
-                product.model_dump(mode="json")
-                for product in db.get_run_products(resolved)
+                product.model_dump(mode="json") for product in db.get_run_products(resolved)
             ]
         typer.echo(json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False))
     except ValueError as exc:
@@ -682,7 +671,9 @@ def doctor(
             checks.append(
                 (
                     "Playwright Chromium",
-                    str(exe) if exe.exists() else "Not installed (run: playwright install chromium)",
+                    str(exe)
+                    if exe.exists()
+                    else "Not installed (run: playwright install chromium)",
                     "OK" if exe.exists() else "WARN",
                 )
             )
@@ -746,9 +737,7 @@ def generate_report(
     history_runs: int = typer.Option(
         12, min=1, max=50, help="Number of recent runs to show in the report"
     ),
-    open_browser: bool = typer.Option(
-        False, "--open", help="Open the report in your browser"
-    ),
+    open_browser: bool = typer.Option(False, "--open", help="Open the report in your browser"),
 ):
     """Build the offline HTML report from saved data."""
     settings = get_settings()

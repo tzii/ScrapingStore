@@ -32,11 +32,7 @@ def _changes(old: Product, new: Product) -> Dict[str, Any]:
         delta = None
         delta_minor = None
         percent = None
-        if (
-            old.price is not None
-            and new.price is not None
-            and old.currency == new.currency
-        ):
+        if old.price is not None and new.price is not None and old.currency == new.currency:
             difference = Decimal(str(new.price)) - Decimal(str(old.price))
             delta = float(difference)
             if old.price_minor is not None and new.price_minor is not None:
@@ -60,12 +56,8 @@ def compare_observations(
     new_products: List[Product],
 ) -> Dict[str, Any]:
     """Compare stable source keys in argument order, preserving epistemic honesty."""
-    old = {
-        p.source_key: p for p in old_products if p.identity_kind in ("native", "url")
-    }
-    new = {
-        p.source_key: p for p in new_products if p.identity_kind in ("native", "url")
-    }
+    old = {p.source_key: p for p in old_products if p.identity_kind in ("native", "url")}
+    new = {p.source_key: p for p in new_products if p.identity_kind in ("native", "url")}
     matched = sorted(old.keys() & new.keys())
     changed = []
     price_drops = 0
@@ -77,9 +69,7 @@ def compare_observations(
         changes = _changes(old[key], new[key])
         if changes:
             item_name = new[key].name
-            changed.append(
-                {"source_key": key, "name": item_name, "changes": changes}
-            )
+            changed.append({"source_key": key, "name": item_name, "changes": changes})
             if "price" in changes and changes["price"]["delta"] is not None:
                 if changes["price"]["delta"] < 0:
                     price_drops += 1
@@ -97,9 +87,7 @@ def compare_observations(
         "Only observations are compared; one-sided products are not additions, "
         "removals or stock changes. Unknown prices never imply a zero price."
     ]
-    if any(
-        run.get("status") not in ("complete", "empty") for run in (old_run, new_run)
-    ):
+    if any(run.get("status") not in ("complete", "empty") for run in (old_run, new_run)):
         warnings.append(
             "At least one run is incomplete or degraded; comparisons cover accepted observations only."
         )

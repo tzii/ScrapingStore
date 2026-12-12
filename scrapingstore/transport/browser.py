@@ -55,9 +55,7 @@ class BrowserScraper(BaseScraper):
             asyncio.get_running_loop()
         except RuntimeError:
             return asyncio.run(self.scrape_async(max_pages))
-        raise RuntimeError(
-            "Use await scraper.scrape_async() inside an active event loop"
-        )
+        raise RuntimeError("Use await scraper.scrape_async() inside an active event loop")
 
     async def scrape_async(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
         run = self.new_run(max_pages, "browser")
@@ -72,8 +70,7 @@ class BrowserScraper(BaseScraper):
                         headless=True,
                         timeout=max(
                             1,
-                            min(settings.default_timeout, self.remaining(deadline))
-                            * 1000,
+                            min(settings.default_timeout, self.remaining(deadline)) * 1000,
                         ),
                     )
                     context = await asyncio.wait_for(
@@ -115,12 +112,8 @@ class BrowserScraper(BaseScraper):
 
             async def collect(number: int, batch: list[PageResult] = completed) -> None:
                 if number > 1 and self.delay > 0:
-                    await limiter.wait_async(
-                        self.page_url(number), self.remaining(deadline)
-                    )
-                result = await self._scrape_single_page(
-                    context, number, semaphore, deadline
-                )
+                    await limiter.wait_async(self.page_url(number), self.remaining(deadline))
+                result = await self._scrape_single_page(context, number, semaphore, deadline)
                 batch.append(result)
                 run.pages.append(result)
                 if self.on_page is not None:
@@ -134,9 +127,7 @@ class BrowserScraper(BaseScraper):
             except asyncio.CancelledError:
                 finished = {page.number for page in completed}
                 run.pages.extend(
-                    PageResult(
-                        n, self.page_url(n), errors=["cancelled during collection"]
-                    )
+                    PageResult(n, self.page_url(n), errors=["cancelled during collection"])
                     for n in numbers
                     if n not in finished
                 )
@@ -150,9 +141,7 @@ class BrowserScraper(BaseScraper):
                     if n not in finished
                 )
                 run.pages.extend(
-                    page
-                    for page in completed
-                    if page.number not in {p.number for p in run.pages}
+                    page for page in completed if page.number not in {p.number for p in run.pages}
                 )
                 run.pages.sort(key=lambda p: p.number)
                 return "deadline"
@@ -197,9 +186,7 @@ class BrowserScraper(BaseScraper):
                         result.errors.append(f"page_cleanup_error: {exc}")
                         result.status = "partial" if result.products else "failed"
 
-    async def _navigate(
-        self, page: Page, result: PageResult, deadline: float
-    ) -> PageResult:
+    async def _navigate(self, page: Page, result: PageResult, deadline: float) -> PageResult:
         for attempt in range(1, self.max_attempts + 1):
             result.attempts = attempt
             if not self.remaining(deadline):
@@ -272,9 +259,7 @@ class BrowserScraper(BaseScraper):
             )
         except PlaywrightTimeoutError:
             result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
-            result.errors = [
-                "render_timeout: no product cards or confirmed empty state"
-            ]
+            result.errors = ["render_timeout: no product cards or confirmed empty state"]
             return result
         content = await page.content()
         parsed = self.adapter.parse_page(content, result.url, result.number)

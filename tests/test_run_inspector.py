@@ -58,9 +58,7 @@ def invoke(db, args):
         return CliRunner().invoke(app, args)
 
 
-def test_list_and_inspect_original_observations_after_catalog_update(
-    db_manager, tmp_path
-):
+def test_list_and_inspect_original_observations_after_catalog_update(db_manager, tmp_path):
     first = collection()
     newer = collection(name="Renamed", price=None, day=2)
     persist(db_manager, first, tmp_path)
@@ -146,9 +144,7 @@ def test_missing_run_and_empty_run_list_are_clear(db_manager):
         assert result.exit_code == 1 and "not found" in result.output
 
 
-def test_unexpected_collector_error_retains_completed_evidence(
-    db_manager, tmp_path, monkeypatch
-):
+def test_unexpected_collector_error_retains_completed_evidence(db_manager, tmp_path, monkeypatch):
     monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
     monkeypatch.delenv("DATA_DIR", raising=False)
     run = collection()
@@ -166,17 +162,13 @@ def test_unexpected_collector_error_retains_completed_evidence(
     assert db_manager.get_run_products(run.run_id)[0].name == "Original"
 
 
-def test_failed_persistence_does_not_claim_saved_products(
-    db_manager, tmp_path, monkeypatch
-):
+def test_failed_persistence_does_not_claim_saved_products(db_manager, tmp_path, monkeypatch):
     monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
     monkeypatch.delenv("DATA_DIR", raising=False)
     run = collection()
     with (
         patch("scrapingstore.cli.app._create_scraper") as factory,
-        patch.object(
-            db_manager, "save_collection", side_effect=RuntimeError("Write failed")
-        ),
+        patch.object(db_manager, "save_collection", side_effect=RuntimeError("Write failed")),
     ):
         factory.return_value.scrape.return_value = run
         result = invoke(db_manager, ["scrape", "--no-export", "--no-dashboard"])

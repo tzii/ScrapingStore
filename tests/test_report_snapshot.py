@@ -63,9 +63,7 @@ def test_histogram_boundaries_count_each_product_once():
     "report_name",
     ["data/dashboard.html", "docs/index.html", "custom reports/catalog #1.html"],
 )
-def test_pipeline_report_reads_the_catalog_once(
-    tmp_path, db_manager, sample_products, report_name
-):
+def test_pipeline_report_reads_the_catalog_once(tmp_path, db_manager, sample_products, report_name):
     db_manager.save_products(sample_products)
     report = tmp_path / report_name
     with patch.object(
@@ -104,9 +102,7 @@ def test_cli_reports_persisted_catalog_across_repeated_runs(
         patch("scrapingstore.cli.app.DatabaseManager", return_value=db_manager),
         patch.object(db_manager, "close"),
         patch("scrapingstore.cli.app.AutoScraper") as auto_scraper,
-        patch.object(
-            db_manager, "export_for_powerbi", side_effect=lambda: export(str(csv_path))
-        ),
+        patch.object(db_manager, "export_for_powerbi", side_effect=lambda: export(str(csv_path))),
     ):
 
         def collection(**kwargs):

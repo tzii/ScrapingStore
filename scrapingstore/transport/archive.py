@@ -28,9 +28,7 @@ class ArchiveTransport:
             raise ValueError(f"Collection run {run_id!r} was not found")
         page_records = self.db.get_run_pages(run_id)
         if not page_records:
-            raise ValueError(
-                f"Collection run {run_id!r} has no archived page records to reparse"
-            )
+            raise ValueError(f"Collection run {run_id!r} has no archived page records to reparse")
 
         started_raw = str(manifest["started_at"])
         if started_raw.endswith("Z"):
@@ -73,9 +71,7 @@ class ArchiveTransport:
             replayed.pages.append(page)
 
         if blobs_found == 0:
-            raise ValueError(
-                f"Collection run {run_id!r} has no archived raw HTML blobs to reparse"
-            )
+            raise ValueError(f"Collection run {run_id!r} has no archived raw HTML blobs to reparse")
 
         replayed.finish(str(manifest.get("stop_reason", "source_end")))
         return replayed
