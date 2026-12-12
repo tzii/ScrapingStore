@@ -1102,24 +1102,41 @@ footer .linkbtn:hover { color: var(--ink); }
     return s;
   }
 
-  // Typical price change since the first run: the chained geometric mean of same-product
-  // price ratios between each run and the previous run that had comparable prices.
-  var INDEX = (function () {
-    var out = [{ v: 0, n: null, from: null }], logs = [0], last = 0;
-    for (var i = 1; i <= L; i++) {
-      var ratios = [];
-      rows.forEach(function (r) {
-        if (!r.comparable) return;
-        var a = r.cells[last], b = r.cells[i];
-        if (a && b && a[0] > 0 && b[0] > 0 && cur(r, a) === cur(r, b)) ratios.push(Math.log(b[0] / a[0]));
-      });
-      if (!ratios.length) { out.push(null); continue; }
-      logs[i] = logs[last] + ratios.reduce(function (s, x) { return s + x; }, 0) / ratios.length;
-      out.push({ v: (Math.exp(logs[i]) - 1) * 100, n: ratios.length, from: last });
-      last = i;
+  // Typical price change since the first run that can be compared with a later one: the
+  // chained geometric mean of same-product, same-currency price ratios between each run and
+  // the latest earlier run on the chain it shares prices with. Runs that share no prices
+  // with the chain have no point (they are not "unchanged"), and when no two runs share a
+  // price there is no index at all (INDEX_BASE is null).
+  function logRatios(a, b) {
+    var out = [];
+    rows.forEach(function (r) {
+      if (!r.comparable) return;
+      var x = r.cells[a], y = r.cells[b];
+      if (x && y && x[0] > 0 && y[0] > 0 && cur(r, x) === cur(r, y)) out.push(Math.log(y[0] / x[0]));
+    });
+    return out;
+  }
+  function chainFrom(base) {
+    var out = runs.map(function () { return null; }), logs = {};
+    out[base] = { v: 0, n: null, from: null };
+    logs[base] = 0;
+    for (var i = base + 1; i <= L; i++) {
+      for (var j = i - 1; j >= base; j--) {
+        if (!(j in logs)) continue;
+        var ratios = logRatios(j, i);
+        if (!ratios.length) continue;
+        logs[i] = logs[j] + ratios.reduce(function (s, x) { return s + x; }, 0) / ratios.length;
+        out[i] = { v: (Math.exp(logs[i]) - 1) * 100, n: ratios.length, from: j };
+        break;
+      }
     }
     return out;
-  })();
+  }
+  var INDEX_BASE = null, INDEX = runs.map(function () { return null; });
+  for (var indexBase = 0; indexBase < L && INDEX_BASE === null; indexBase++) {
+    var chain = chainFrom(indexBase);
+    if (chain.some(function (p, i) { return p && i > indexBase; })) { INDEX_BASE = indexBase; INDEX = chain; }
+  }
   var CHANGES = runs.map(function (_, i) {
     var c = { down: 0, up: 0, down_gap: 0, up_gap: 0 };
     rows.forEach(function (r) { var cell = r.cells[i]; if (cell && cell[2]) c[cell[2]]++; });
@@ -1188,10 +1205,14 @@ footer .linkbtn:hover { color: var(--ink); }
     INDEX.forEach(function (p, i) { if (p) lastI = i; });
     s += runAxis(W, H - 6);
     setPlot(svg, W, H, s, shouldAnim);
-    var v = lastI > 0 ? INDEX[lastI].v : 0;
+    if (INDEX_BASE === null) {
+      $('index-title').textContent = 'No prices to compare between runs';
+      return;
+    }
+    var v = INDEX[lastI].v, since = runLabels[INDEX_BASE];
     $('index-title').textContent = Math.abs(v) < 0.05
-      ? 'Prices unchanged since ' + runLabels[0]
-      : 'Prices ' + (v < 0 ? 'down ' : 'up ') + Math.abs(v).toFixed(1) + '% since ' + runLabels[0];
+      ? 'Prices unchanged since ' + since
+      : 'Prices ' + (v < 0 ? 'down ' : 'up ') + Math.abs(v).toFixed(1) + '% since ' + since;
   }
 
   function drawChanges(shouldAnim) {
@@ -1273,10 +1294,10 @@ footer .linkbtn:hover { color: var(--ink); }
     var lines = ['<b>' + esc(runLabels[i]) + '</b>' + (r.status === 'degraded' ? ' <span class="tip-sub">&middot; only ' + readablePct(r) + '% of prices read</span>' : '')];
     if (kind === 'index') {
       var p = INDEX[i];
-      if (!i) lines.push('Starting point');
+      if (INDEX_BASE !== null && i === INDEX_BASE) lines.push('Starting point');
       else if (!p) lines.push('No prices to compare');
       else {
-        lines.push(fmtPct(p.v) + ' since ' + esc(runLabels[0]));
+        lines.push(fmtPct(p.v) + ' since ' + esc(runLabels[INDEX_BASE]));
         lines.push('<span class="tip-sub">From ' + p.n + plural(p.n, ' product', ' products') + ' priced in both ' + esc(runLabels[p.from]) + ' and ' + esc(runLabels[i]) + '</span>');
       }
     } else if (kind === 'changes') {

@@ -136,8 +136,9 @@ def build_timeline(
             row["url"] = _get(product, "product_url")
             row["currency"] = currency  # the latest observation's
             row["identity"] = _get(product, "identity_kind") or "weak"
-            if price is not None:
-                currencies[key].add(row["currency"])
+            # Every observation's currency counts, priced or not: otherwise an unreadable
+            # latest price in another currency would relabel the earlier prices with it.
+            currencies[key].add(currency)
 
     for product in catalog:
         key = _get(product, "source_key")

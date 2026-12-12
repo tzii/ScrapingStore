@@ -341,3 +341,38 @@ def test_each_price_keeps_its_currency_and_same_currency_prices_are_compared(rep
         "mousemove"
     )
     expect(page.locator("#tip")).to_contain_text("Down €3.00 from")
+
+
+def test_the_price_index_starts_where_prices_can_first_be_compared(report_page, tmp_path):
+    """Sixth review: USD 19.99, EUR 18.99, EUR 15.99 read "1 price dropped" and "Prices
+    unchanged since 8 Dec": nothing links the USD run to the EUR runs, and the index fell
+    back to zero."""
+
+    def game(key, price, currency):
+        product = item(key, price)
+        product.currency = currency
+        return product
+
+    runs = [[game("T", 19.99, "USD")], [game("T", 18.99, "EUR")], [game("T", 15.99, "EUR")]]
+    page = report_page
+    page.goto(render(tmp_path, _history_snapshot(runs), "rebased.html"))
+    expect(page.locator("#lede")).to_contain_text("1 price dropped")
+    expect(page.locator("#index-title")).to_have_text("Prices down 15.8% since 9 Dec")
+    apart = [[game("A", 10, "EUR")], [game("B", 12, "EUR")]]  # no product in both runs
+    page.goto(render(tmp_path, _history_snapshot(apart), "apart.html"))
+    expect(page.locator("#index-title")).to_have_text("No prices to compare between runs")
+
+
+def test_an_unreadable_latest_price_keeps_the_earlier_currency(report_page, tmp_path):
+    def game(price, currency):
+        product = item("T", price)
+        product.currency = currency
+        return product
+
+    page = report_page
+    page.goto(render(tmp_path, _history_snapshot([[game(19.99, "USD")], [game(None, "JPY")]])))
+    page.get_by_label("Search products").fill("Product T")  # unchanged rows are hidden
+    page.locator("tr").filter(has_text="Product T").locator('td[data-i="0"]').dispatch_event(
+        "mousemove"
+    )
+    expect(page.locator("#tip")).to_contain_text("19.99 USD")

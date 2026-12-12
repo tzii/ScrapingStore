@@ -203,3 +203,13 @@ def test_showcase_headline_matches_the_run_comparison(tmp_path):
     assert latest["not_seen"] == summary["only_in_old"]
     # The degraded run hides when some prices changed; those are counted apart.
     assert latest["dropped_gap"] + latest["rose_gap"] > 0
+
+
+def test_an_unreadable_price_in_another_currency_does_not_relabel_earlier_prices():
+    """Sixth review: USD 19.99, then an unreadable price in JPY; the USD price was shown as
+    19.99 JPY, because only priced observations decided whether a row had mixed currencies."""
+    runs = [[product(price=19.99, currency="USD")], [product(price=None, currency="JPY")]]
+    target = row(build_timeline(history(*runs)))
+    assert target["mixed_currency"] is True
+    assert [c[CURRENCY] for c in target["cells"]] == ["USD", "JPY"]
+    assert target["currency"] == "JPY"
