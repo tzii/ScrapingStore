@@ -340,10 +340,25 @@ class DatabaseManager:
             if sha not in blobs_to_store:
                 blobs_to_store[sha] = (gzip.compress(raw_html, compresslevel=6), len(raw_html))
 
+        manifest_pages = {
+            int(page["page"]): page for page in archived_manifest.get("pages", []) or []
+        }
+        for page_num, sha in page_sha_map.items():
+            # The manifest is what reparse and the run history read: it must name exactly
+            # the bytes stored for the page, or the archive and the record disagree.
+            listed = manifest_pages.get(page_num)
+            if listed is None:
+                raise ValueError(f"raw HTML was given for page {page_num}, not in the manifest")
+            if listed.get("raw_blob_sha256") != sha:
+                raise ValueError(
+                    f"page {page_num}: the manifest refers to "
+                    f"{str(listed.get('raw_blob_sha256'))[:12]} but its raw HTML is {sha[:12]}"
+                )
+
         page_rows = []
         for page_dict in archived_manifest.get("pages", []) or []:
             page_num = int(page_dict["page"])
-            blob_sha = page_sha_map.get(page_num) or page_dict.get("raw_blob_sha256")
+            blob_sha = page_dict.get("raw_blob_sha256")
             page_rows.append(
                 {
                     "run_id": record.id,

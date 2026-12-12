@@ -24,9 +24,10 @@ class StaticScraper(BaseScraper):
     """Requests-based static HTML collector.
 
     Every request (each page and each retry) waits on the run's pacer, so it starts at least
-    `delay` seconds after the previous request started and after its response arrived; a
-    429/5xx cooldown only ever adds to that. Redirects
-    are not followed: the page is recorded as failed with the target it pointed to.
+    `delay` seconds after the previous request started and after its response arrived. A
+    429/5xx cooldown only ever adds to that, and it holds even when the page is not retried
+    (the last attempt), so the next page waits too. Redirects are not followed: the page is
+    recorded as failed with the target it pointed to.
     """
 
     def __init__(self, base_url: Optional[str] = None, delay: float = 1.0, **kwargs):
@@ -147,12 +148,13 @@ class StaticScraper(BaseScraper):
                 result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 result.errors = [f"{type(exc).__name__}: {exc}"]
                 return result
-            if attempt < self.max_attempts:
-                pause = retry_delay(attempt, retry_after)
-                if pause >= self.remaining(deadline):
-                    result.errors.append("retry exceeds remaining run deadline")
-                    return result
-                self.pacer.cool_down(pause)  # the retry waits for this and for the spacing
+            # Transient failure: the cooldown (Retry-After, or the backoff) holds for the host,
+            # whether the next request is a retry of this page or the next page.
+            pause = retry_delay(attempt, retry_after)
+            self.pacer.cool_down(pause)
+            if attempt < self.max_attempts and pause >= self.remaining(deadline):
+                result.errors.append("retry exceeds remaining run deadline")
+                return result
         return result
 
     def _parse_page(self, content: bytes, url: str) -> List[Product]:

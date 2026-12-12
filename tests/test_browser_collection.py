@@ -14,7 +14,6 @@ from tests.loopback import LoopbackSite, Reply, html, page_number, redirect, ser
 from tests.test_collection_integrity import card_html
 
 UA = "ScrapingStore/3.1 (+https://github.com/tzii/ScrapingStore)"
-JITTER = 0.03  # server-side arrival times; see tests/test_transport_politeness.py
 
 
 @pytest.fixture
@@ -122,11 +121,76 @@ def test_browser_navigations_start_a_full_delay_apart(site):
     assert sorted(site.paths()) == sorted(
         ["/products", "/products?page=2", "/products?page=2", "/products?page=3"]
     )
-    # Exactly a delay apart where the client starts each page request, and within network
-    # jitter of that where the server receives them.
     claim_gaps = [b - a for a, b in zip(pacer.claims, pacer.claims[1:], strict=False)]
     assert len(pacer.claims) == 4 and min(claim_gaps) >= 0.3
-    assert min(site.gaps()) >= 0.3 - JITTER
+    assert min(site.gaps()) >= 0.3
+
+
+def test_browser_page_requests_never_overlap(site):
+    """Third review: with three pages rendering at once, a slow response held the next
+    request back by less than its own duration. The next request now waits for it."""
+    hold = 0.65
+
+    def slow(path: str, count: int) -> Reply:
+        time.sleep(hold)
+        return html(f"<body>{card_html(identity=str(page_number(path)))}</body>")
+
+    site.routes["/products"] = slow
+    run = BrowserScraper(site.url("/products"), delay=0.25, concurrency=3, timeout=5).scrape(3)
+    assert run.status == "complete" and len(run.products) == 3
+    assert len(site.arrivals) == 3
+    assert min(site.gaps()) >= hold + 0.25
+
+
+def test_waiting_for_the_request_slot_does_not_use_the_navigation_timeout(site):
+    """Third review: a 0.45 s navigation timeout ran out while a page waited 0.7 s for its turn."""
+    site.routes["/products"] = lambda path, count: html(
+        f"<body>{card_html(identity=str(page_number(path)))}</body>"
+    )
+    run = BrowserScraper(site.url("/products"), delay=0.7, concurrency=3, timeout=0.45).scrape(3)
+    assert [p.errors for p in run.pages] == [[], [], []]
+    assert run.status == "complete" and len(run.products) == 3
+    assert min(site.gaps()) >= 0.7
+
+
+def test_retry_after_holds_back_the_next_page_when_there_is_no_retry(site):
+    def respond(path: str, count: int) -> Reply:
+        if page_number(path) == 1:
+            return 429, {"Retry-After": "1"}, b"slow down"
+        return html(f"<body>{card_html(identity=str(page_number(path)))}</body>")
+
+    site.routes["/products"] = respond
+    scraper = BrowserScraper(
+        site.url("/products"), delay=0, concurrency=3, max_attempts=1, timeout=5
+    )
+    run = scraper.scrape(max_pages=2)
+    assert [p.http_status for p in run.pages] == [429, 200]
+    assert site.paths() == ["/products", "/products?page=2"]
+    assert site.gaps()[0] >= 1.0
+
+
+@pytest.mark.parametrize(
+    "redirect_markup",
+    [
+        "<script>location.href = '/elsewhere'</script>",
+        "<meta http-equiv='refresh' content='0;url=/elsewhere'>",
+    ],
+)
+def test_a_page_cannot_redirect_itself(site, redirect_markup):
+    """A script or meta refresh redirect would be a page request outside the request slot:
+    it is refused and the page fails, as it does for an HTTP redirect."""
+    page = f"<body>{card_html()}{redirect_markup}</body>"
+    site.routes["/products"] = lambda path, count: html(page)
+    site.routes["/elsewhere"] = lambda path, count: html(f"<body>{card_html()}</body>")
+    run = BrowserScraper(site.url("/products"), delay=0, timeout=1).scrape(1)
+    assert site.paths() == ["/products"]
+    assert run.status == "failed"
+    assert run.pages[0].errors == [
+        f"page redirected itself to {site.url('/elsewhere')} (script or meta refresh); not followed"
+    ]
+    assert run.configuration["refused_page_navigations"] == [
+        f"{site.url('/products')} -> {site.url('/elsewhere')}"
+    ]
 
 
 def test_sync_wrapper_directs_async_callers_to_public_async_method():

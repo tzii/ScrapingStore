@@ -38,12 +38,15 @@ def _collect(
     details: bool = True,
     tweak: Optional[Callable[[Product], None]] = None,
     scraper_type: str = "static",
+    run_error: Optional[str] = None,
 ) -> str:
     run = _listing_run()
     run.started_at = started
     run.scraper_type = scraper_type
     if details:
         collect_detail_stock(run, OxylabsAdapter(), delay=0, session=FixtureSession())  # type: ignore[arg-type]
+    if run_error is not None:
+        run.errors.append(run_error)  # every product exact, but the run itself is partial
     products = clean_products(run.products)
     for product in products:
         product.last_run_id = run.run_id
@@ -104,13 +107,27 @@ def test_an_earlier_run_that_is_not_exact_fails_the_control(ledger):
     assert "products/3-renamed" in text
 
 
-def test_an_incomplete_earlier_run_fails_the_control(ledger):
+def test_an_earlier_run_without_detail_stock_fails_the_control(ledger):
     db, path = ledger
     _collect(db, DAY_ONE, details=False)  # stock Unknown: not an exact match
     _collect(db, DAY_ONE + timedelta(days=1))
     ok, text = control(path, FIXTURES / "expected.json")
     assert not ok
     assert "so this pair shows nothing about stability" in text
+
+
+def test_an_exact_but_partial_earlier_run_fails_the_control(ledger):
+    """Third review: the earlier test seeded a complete run that failed only for accuracy.
+    Here every product of the earlier run is exact; only its status is wrong."""
+    db, path = ledger
+    earlier = _collect(db, DAY_ONE, run_error="cleanup_error: browser did not close")
+    assert db.get_run(earlier)["status"] == "partial"
+    _collect(db, DAY_ONE + timedelta(days=1))
+    ok, text = control(path, FIXTURES / "expected.json")
+    assert not ok
+    assert "| stock | 64/64 |" in text
+    assert f"The earlier run `{earlier[:8]}` (partial) is not a complete" in text
+    assert "| price_minor | 0 |" in text and "| availability | 0 |" in text
 
 
 def test_a_short_gap_is_shown_in_minutes(ledger):
@@ -242,3 +259,31 @@ def test_saving_a_reference_to_html_that_is_not_archived_is_refused(ledger):
     with pytest.raises(ValueError, match="refers to 2 raw page\\(s\\) that are not archived"):
         db.save_collection(products, {**run.manifest(), "history_version": HISTORY_VERSION})
     assert db.list_runs(limit=5) == []
+
+
+def test_the_manifest_must_name_the_html_saved_for_each_page(ledger):
+    """Third review: the manifest is what reparse reads, so it must match the stored bytes."""
+    db, path = ledger
+    run = _listing_run()
+    products = clean_products(run.products)
+    for product in products:
+        product.last_run_id = run.run_id
+    run.accepted_products = len(products)
+    manifest = {**run.manifest(), "history_version": HISTORY_VERSION}
+    raw = run.raw_pages
+
+    wrong = json.loads(json.dumps(manifest))
+    wrong["pages"][0]["raw_blob_sha256"] = "f" * 64
+    with pytest.raises(ValueError, match="page 1: the manifest refers to ffffffffffff but its raw"):
+        db.save_collection(products, wrong, raw_pages=raw)
+
+    missing = json.loads(json.dumps(manifest))
+    missing["pages"] = missing["pages"][1:]
+    with pytest.raises(ValueError, match="raw HTML was given for page 1, not in the manifest"):
+        db.save_collection(products, missing, raw_pages=raw)
+    assert db.list_runs(limit=5) == []
+
+    db.save_collection(products, manifest, raw_pages=raw)
+    assert [r.raw_blob_sha256 for r in db.get_run_pages(run.run_id)] == [
+        p["raw_blob_sha256"] for p in manifest["pages"]
+    ]

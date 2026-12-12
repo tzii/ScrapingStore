@@ -168,3 +168,19 @@ def test_the_pacer_counts_from_the_real_start_and_respects_the_deadline(monkeypa
     assert pacer.next_start == pytest.approx(2.7)
     assert pacer.wait_sync(deadline=2.8) is False  # 2.7 + 0.2 oversleep passes 2.8
     assert pacer.wait_sync(deadline=2.0) is False  # already past the deadline
+
+
+def test_retry_after_holds_back_the_next_page_when_there_is_no_retry(site):
+    """Third review: on the last attempt the server's Retry-After was dropped, and the next
+    page followed 0.16 s later."""
+
+    def respond(path: str, count: int) -> Reply:
+        if page_number(path) == 1:
+            return 429, {"Retry-After": "1"}, b"slow down"
+        return listing(path, count)
+
+    site.routes["/products"] = respond
+    run = _static(site, delay=0, max_attempts=1).scrape(max_pages=2)
+    assert [p.http_status for p in run.pages] == [429, 200]
+    assert site.paths() == ["/products", "/products?page=2"]
+    assert site.gaps()[0] >= 1.0

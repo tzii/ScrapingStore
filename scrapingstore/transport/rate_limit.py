@@ -7,11 +7,12 @@ import re
 import string
 import threading
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import AsyncIterator, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import requests
@@ -83,6 +84,30 @@ def _canonical(text: str) -> str:
             out.extend(f"%{b:02X}" for b in char.encode("utf-8"))
         index += 1
     return "".join(out)
+
+
+def _remove_dot_segments(path: str) -> str:
+    """RFC 3986 5.2.4: resolve "." and ".." the way the request will (/a/../b is /b)."""
+    output: List[str] = []
+    for segment in path.split("/")[1:] if path.startswith("/") else path.split("/"):
+        if segment == "..":
+            if output:
+                output.pop()
+        elif segment != ".":
+            output.append(segment)
+    resolved = "/" + "/".join(output)
+    if path.endswith(("/.", "/..")) and not resolved.endswith("/"):
+        resolved += "/"
+    return resolved
+
+
+def as_sent(url: str) -> str:
+    """The URL a GET for `url` actually requests: requests resolves dot segments and quotes
+    the path. robots.txt is checked against this, so the check and the request agree."""
+    try:
+        return requests.Request("GET", url).prepare().url or url
+    except (requests.RequestException, ValueError):
+        return url
 
 
 @lru_cache(maxsize=1024)
@@ -157,7 +182,7 @@ class RobotsRules:
 
     def allows(self, url: str) -> bool:
         parts = urlsplit(url)
-        path = parts.path or "/"
+        path = _remove_dot_segments(parts.path or "/")
         if path == "/robots.txt":
             return True
         target = _canonical(path + (f"?{parts.query}" if parts.query else ""))
@@ -228,6 +253,7 @@ class RobotsPolicy:
         return self._origins[origin]
 
     def check(self, url: str) -> RobotsDecision:
+        url = as_sent(url)
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.netloc:
             return RobotsDecision(True, None, "non-http scheme", "")
@@ -253,6 +279,8 @@ class RequestPacer:
     starts at least `delay` after the previous one actually started and after its response
     finished arriving (`finished`), so neither a late wake-up nor a slow connection setup
     shortens the gap the site sees. No request starts at or after the deadline.
+    `wait_sync` is for a caller that sends one request at a time; `slot_async` also keeps
+    concurrent callers to one request in flight.
     """
 
     def __init__(self, delay: float, *, last_start: Optional[float] = None) -> None:
@@ -273,11 +301,11 @@ class RequestPacer:
         with self._lock:
             self.next_start = max(self.next_start, time.monotonic() + self.delay)
 
-    def _wait_needed(self, deadline: Optional[float], margin: float = 0.0) -> Optional[float]:
+    def _wait_needed(self, deadline: Optional[float]) -> Optional[float]:
         """Seconds still to wait (0 = go now), or None when the start would pass the deadline."""
         with self._lock:
             now = time.monotonic()
-            start = self.next_start + margin
+            start = self.next_start
             if deadline is not None and max(now, start) >= deadline:
                 return None
             return max(0.0, start - now)
@@ -298,34 +326,35 @@ class RequestPacer:
                     return True
                 time.sleep(wait)
 
-    async def ready_async(self, deadline: Optional[float] = None, margin: float = 0.0) -> bool:
-        """Wait until a request could start, without claiming the slot."""
-        while True:
-            wait = self._wait_needed(deadline, margin)
-            if wait is None:
-                return False
-            if wait <= 0:
-                return True
-            await asyncio.sleep(wait)
+    @asynccontextmanager
+    async def slot_async(self, deadline: Optional[float] = None) -> AsyncIterator[bool]:
+        """Hold the site's single request slot for the length of one request.
 
-    async def wait_async(self, deadline: Optional[float] = None, margin: float = 0.0) -> bool:
-        """The asyncio form of wait_sync; concurrent waiters start one at a time.
-
-        `margin` adds to the spacing for a caller whose request leaves a little after the
-        claim (Playwright dispatches a routed request after the handler returns).
+        Waits for any other holder, then for the spacing, and yields True once the request
+        may start (False when it could only start at or after the deadline). On exit the
+        delay is counted from then, so with the slot held until the response has arrived the
+        next request starts `delay` after it, never while it is still in flight. Holders are
+        served in arrival order.
         """
         loop = asyncio.get_running_loop()
         if self._async_lock is None or self._async_loop is not loop:
             self._async_lock, self._async_loop = asyncio.Lock(), loop
+        # No timeout on the acquire itself: the caller's own deadline cancels this task, and
+        # an in-place cancelled Lock.acquire never leaves the lock taken.
         async with self._async_lock:
             while True:
-                wait = self._wait_needed(deadline, margin)
+                wait = self._wait_needed(deadline)
                 if wait is None:
-                    return False
+                    break
                 if wait <= 0:
                     self._started()
-                    return True
+                    try:
+                        yield True
+                    finally:
+                        self.finished()
+                    return
                 await asyncio.sleep(wait)
+        yield False
 
 
 class HostRateLimiter:

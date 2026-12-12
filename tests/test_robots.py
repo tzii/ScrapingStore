@@ -71,6 +71,10 @@ def rules(text: str) -> RobotsRules:
         ("User-agent: *\nDisallow: /a%2fb", "/a%2Fb", False),
         # Non-ASCII is compared as UTF-8 percent-encoding on both sides.
         ("User-agent: *\nDisallow: /caf\u00e9", "/caf%C3%A9", False),
+        # Third review: dot segments are resolved first, as the request will resolve them.
+        ("User-agent: *\nDisallow: /blocked", "/sub/../blocked", False),
+        ("User-agent: *\nDisallow: /blocked", "/./blocked/../blocked/x", False),
+        ("User-agent: *\nDisallow: /sub/", "/sub/../open", True),
         # Crawl-delay does not end the list of user agents a group applies to.
         ("User-agent: other\nCrawl-delay: 5\nUser-agent: ScrapingStore\nDisallow: /x", "/x", False),
         (
@@ -212,6 +216,39 @@ def test_collection_stops_before_a_forbidden_later_page(sample_html_bytes):
     assert run.stop_reason == "robots_disallowed"
     assert run.status == "partial"
     assert run.errors[0].startswith("robots_disallowed: https://shop.test/robots.txt forbids")
+
+
+def test_the_check_applies_to_the_url_that_would_be_sent(sample_html_bytes):
+    # requests sends /sub/../blocked as /blocked, so the check must judge /blocked.
+    policy = RobotsPolicy(UA, fetch=Fetches((200, "User-agent: *\nDisallow: /blocked")))
+    assert not policy.check("https://shop.test/sub/../blocked").allowed
+    assert not policy.check("https://shop.test/sub/%2e%2e/blocked").allowed
+    assert policy.check("https://shop.test/blocked/../open").allowed
+
+    scraper = StaticScraper("https://shop.test/sub/../blocked", delay=0, robots=policy)
+    requested: List[str] = []
+
+    def get(url: str, **kwargs: Any) -> FakeResponse:
+        requested.append(url)
+        return FakeResponse(sample_html_bytes)
+
+    scraper.session.get = get  # type: ignore[method-assign]
+    run = scraper.scrape(max_pages=1)
+    assert requested == []
+    assert run.stop_reason == "robots_disallowed"
+
+
+def test_a_detail_url_with_dot_segments_is_checked_as_sent():
+    from tests.test_stock_evidence import ScriptedSession, listing_run
+
+    run = listing_run()
+    run.products[1].product_url = "https://sandbox.oxylabs.io/products/x/../2"
+    policy = RobotsPolicy(UA, fetch=Fetches((200, "User-agent: *\nDisallow: /products/2$")))
+    session = ScriptedSession()
+    collect_detail_stock(run, OxylabsAdapter(), delay=0, session=session, robots=policy)  # type: ignore[arg-type]
+    assert "https://sandbox.oxylabs.io/products/x/../2" not in [c["url"] for c in session.calls]
+    assert run.detail_pages[1].status == "skipped"
+    assert run.products[1].availability_reason == "robots.txt forbids the detail page"
 
 
 def test_a_forbidden_detail_page_is_skipped_and_replayed_as_skipped(db_manager):
