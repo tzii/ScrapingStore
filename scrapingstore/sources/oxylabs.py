@@ -114,34 +114,48 @@ def parse_card(card: Tag, listing_url: str) -> Product:
         raise ValueError("missing product title")
     title, name = shown_titles[0]
     price = extract_price(card)
-    # The product is the one the shown title links to; a header link counts only when the
-    # title has none, and only if it is rendered and the card has no other.
-    link = title.find_parent("a", href=True) or title.find("a", href=True)
-    if link is None:
-        headers = {
-            str(a["href"]).strip(): a
-            for a in card.select("a.card-header[href]")
-            if _rendered(a) and str(a["href"]).strip()
-        }
-        if len(headers) > 1:
-            raise ValueError("card links to more than one product")
-        link = next(iter(headers.values()), None)
+    # The product is the one the shown title links to: the link around it, else the shown
+    # links inside it, else the card's shown header links. Links that disagree identify no
+    # product, so the card is rejected rather than given one of them.
+    enclosing = title.find_parent("a", href=True)
+    if enclosing is not None:
+        candidates = [enclosing]
+    else:
+        candidates = _shown_links(title.find_all("a", href=True)) or _shown_links(
+            card.select("a.card-header[href]")
+        )
+    targets = {
+        urlunsplit(urlsplit(urljoin(listing_url, str(a["href"]).strip()))._replace(fragment=""))
+        for a in candidates
+    }
+    if len(targets) > 1:
+        raise ValueError("card links to more than one product")
     product_url = None
-    source_id = card.get("data-product-id")
-    if link and link.get("href"):
-        parsed = urlsplit(urljoin(listing_url, str(link["href"])))
+    stated_id = str(card.get("data-product-id") or "").strip() or None
+    source_id = stated_id
+    if targets:
+        parsed = urlsplit(targets.pop())
         if parsed.scheme in ("https", "http"):
             product_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, ""))
             native = re.fullmatch(r"/products/(\d+)", parsed.path)
             if native and not parsed.query:
-                source_id = source_id or native.group(1)
+                if stated_id is not None and stated_id != native.group(1):
+                    raise ValueError(
+                        f"card's data-product-id {stated_id} and its product link "
+                        f"(ID {native.group(1)}) disagree"
+                    )
+                source_id = native.group(1)
             if parsed.query:
                 source_id = None
 
     # Machine-readable values are read as given; text counts only where it is shown. Each is
     # a signal of its own (an element's data-availability does not stand in for the text it
     # shows), and every stock signal on the card must agree.
-    stated: List[str] = []
+    # The card's own attributes count too (only its machine-readable ones: its text is
+    # everything on the card).
+    stated: List[str] = [str(card.get("data-availability") or "").strip()]
+    if str(card.get("itemprop") or "").strip() == "availability":
+        stated.append(str(card.get("content") or "").strip())
     for el in card.select("[data-availability], .availability, [itemprop='availability']"):
         stated.extend(str(el.get(attr) or "").strip() for attr in ("data-availability", "content"))
         if _rendered(el):
@@ -242,6 +256,11 @@ def _hides(tag: Tag) -> bool:
     if str(tag.get("aria-hidden") or "").strip().casefold() == "true":
         return True
     return bool(_HIDING_STYLE.search(str(tag.get("style") or "")))
+
+
+def _shown_links(links: List[Tag]) -> List[Tag]:
+    """The links among `links` that are rendered and have a non-empty href."""
+    return [a for a in links if _rendered(a) and str(a.get("href") or "").strip()]
 
 
 def _rendered(element: Tag) -> bool:
