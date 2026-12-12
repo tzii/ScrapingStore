@@ -419,3 +419,61 @@ def test_the_run_timeout_also_bounds_the_robots_txt_request(
     assert result.exit_code == 1, result.output
     assert site.paths() == ["/robots.txt"]
     assert "run deadline exceeded before robots.txt was fetched" in " ".join(result.output.split())
+
+
+# --- Fifth review: auto mode records the run that was asked for and the one it made ---
+
+
+def _no_proxy_sessions(monkeypatch) -> None:
+    original = StaticScraper._create_session
+
+    def no_proxy(self: StaticScraper) -> Any:
+        session = original(self)
+        session.trust_env = False
+        return session
+
+    monkeypatch.setattr(StaticScraper, "_create_session", no_proxy)
+
+
+@pytest.mark.parametrize(("pages", "description"), [(10, "first 10 pages"), (None, "all pages")])
+def test_auto_mode_keeps_the_requested_scope_when_page_1_ends_the_source(
+    site, monkeypatch, pages, description
+):
+    """Fifth review: with --pages 10 or --all, a source that ends on page 1 was saved with
+    the probe's one-page scope."""
+    site.routes["/products"] = lambda path, count: html(
+        f"<body>{card_html()}<a rel='next' aria-disabled='true'>Next</a></body>"
+    )
+    _no_proxy_sessions(monkeypatch)
+    run = AutoScraper(site.url("/products"), delay=0, timeout=5).scrape(max_pages=pages)
+    assert run.stop_reason == "source_end" and run.status == "complete"
+    assert run.manifest()["scope"] == {"requested_pages": pages, "description": description}
+
+
+def test_cancelling_auto_mode_saves_the_pages_it_collected(site, tmp_path, monkeypatch):
+    """Fifth review: interrupting page 2 in auto mode saved a different, empty cancelled run
+    (0 pages attempted) instead of the run with page 1."""
+    import json
+
+    site.routes["/products"] = listing
+    _no_proxy_sessions(monkeypatch)
+    original_get = StaticScraper._get_page
+
+    def interrupt_page_2(self: StaticScraper, number: int, *args: Any, **kwargs: Any) -> Any:
+        if number == 2:
+            raise KeyboardInterrupt
+        return original_get(self, number, *args, **kwargs)
+
+    monkeypatch.setattr(StaticScraper, "_get_page", interrupt_page_2)
+    monkeypatch.setenv("RESPECT_ROBOTS", "0")
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    result = CliRunner().invoke(
+        app,
+        ["scrape", "--url", site.url("/products"), "--type", "auto", "--pages", "3"]
+        + ["--delay", "0", "--no-dashboard", "--no-export"],
+    )
+    assert result.exit_code != 0
+    saved = [json.loads(f.read_text("utf-8")) for f in (tmp_path / "data" / "runs").glob("*.json")]
+    assert len(saved) == 1
+    assert saved[0]["status"] == "cancelled"
+    assert (saved[0]["pages_attempted"], saved[0]["products_accepted"]) == (2, 1)

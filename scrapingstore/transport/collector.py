@@ -122,8 +122,20 @@ class AutoScraper(BaseScraper):
     """Try lightweight HTTP first; fall back to Playwright only on layout_unrecognized."""
 
     def __init__(self, base_url: Optional[str] = None, delay: float = 1.0, **kwargs):
-        super().__init__(base_url, delay, **kwargs)
         self._active: Optional[BaseScraper] = None
+        super().__init__(base_url, delay, **kwargs)
+
+    @property
+    def last_run(self) -> Optional[ScrapeRunResult]:
+        """The run in progress or last finished: the active transport's, so a run that is
+        cancelled or fails part-way is saved with the pages it already collected."""
+        if self._active is not None and self._active.last_run is not None:
+            return self._active.last_run
+        return self._last_run
+
+    @last_run.setter
+    def last_run(self, value: Optional[ScrapeRunResult]) -> None:
+        self._last_run = value
 
     def scrape(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
         from scrapingstore.transport.browser import BrowserScraper
@@ -153,6 +165,7 @@ class AutoScraper(BaseScraper):
                 # Only a probe that stopped at its one-page limit has more to collect; any
                 # other stop (source end, robots.txt, deadline, failure) ends the run here.
                 if max_pages == 1 or probe.stop_reason != "page_limit":
+                    probe.requested_pages = max_pages  # the run's scope, not the probe's
                     self.last_run = probe
                     return probe
                 # Static works: carry on from the probe, which is page 1 of the run.
