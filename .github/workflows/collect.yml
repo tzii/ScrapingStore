@@ -59,7 +59,8 @@ jobs:
             --run-timeout 600 --no-dashboard --no-export
           scrape=$?
           # The feed always lists games: an empty or partial run is not the day's data.
-          python scripts/check_latest_run.py --db collected/itch/data/products.db --min-products 1
+          python scripts/check_latest_run.py --db collected/itch/data/products.db \
+            --min-products 1 --pages 2
           check=$?
           # The raw XML of exactly this run (stale pages removed, top-sellers-run.json names it).
           python scripts/export_raw_pages.py --db collected/itch/data/products.db \

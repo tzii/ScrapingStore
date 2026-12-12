@@ -23,8 +23,8 @@ import json
 import re
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
-from typing import List, Optional, Union
-from urllib.parse import urlsplit
+from typing import List, Optional, Tuple, Union
+from urllib.parse import urlsplit, urlunsplit
 
 from scrapingstore import PARSER_VERSION
 from scrapingstore.ledger.models import Product
@@ -165,6 +165,18 @@ def _declares_dtd(raw: bytes) -> bool:
     return False
 
 
+def _browse_page(url: str) -> Optional[Tuple[str, str]]:
+    """(host, path) of the browse page a feed URL or channel link names: the feed
+    https://itch.io/games/top-sellers.xml?page=2 and the link https://itch.io/games/top-sellers
+    both give ("itch.io", "/games/top-sellers"). None for anything that is not http(s)."""
+    parts = urlsplit(url.strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    path = parts.path.rstrip("/")
+    path = path[: -len(".xml")] if path.endswith(".xml") else path
+    return parts.netloc.lower(), path or "/"
+
+
 def parse_feed(content: Union[str, bytes], url: str, number: int) -> PageResult:
     raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
     result = PageResult(number, url)
@@ -181,6 +193,15 @@ def parse_feed(content: Union[str, bytes], url: str, number: int) -> PageResult:
     channel = root.find("channel") if root.tag == "rss" else None
     if channel is None:
         result.errors.append(f"layout_unrecognized: expected <rss><channel>, got <{root.tag}>")
+        return result
+    # Each browse feed names its own page: an on-sale feed served for top sellers (a cache or
+    # routing mix-up) would otherwise be saved as top sellers.
+    expected, stated = _browse_page(url), _browse_page(channel.findtext("link") or "")
+    if expected is not None and stated != expected:
+        result.errors.append(
+            f"wrong_feed: the channel is {channel.findtext('link') or 'unnamed'}, not "
+            f"{urlunsplit(('https', expected[0], expected[1], '', ''))}"
+        )
         return result
     items = channel.findall("item")
     if not items:

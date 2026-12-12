@@ -179,9 +179,41 @@ def test_html_instead_of_rss_is_a_layout_failure():
 
 
 def test_a_channel_without_items_is_the_end_of_the_feed():
-    raw = b'<?xml version="1.0"?><rss version="2.0"><channel><title>t</title></channel></rss>'
+    raw = (
+        b'<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>'
+        b"<link>https://itch.io/games/top-sellers</link></channel></rss>"
+    )
     result = parse_feed(raw, DEFAULT_FEED_URL + "?page=99", 99)
     assert result.status == "empty" and result.source_end
+
+
+@pytest.mark.parametrize(
+    ("link", "accepted"),
+    [
+        ("https://itch.io/games/top-sellers", True),
+        ("https://itch.io/games/top-sellers/", True),
+        ("https://itch.io/games/on-sale", False),
+        ("https://example.test/games/top-sellers", False),
+        (None, False),
+    ],
+)
+def test_a_feed_must_be_the_one_that_was_asked_for(link, accepted):
+    """Sixth review: the on-sale feed served for top-sellers page 1 was saved as top sellers
+    (complete, 71 games) and the daily check passed."""
+    channel = f"<link>{link}</link>" if link else ""
+    raw = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
+    raw = raw.replace(b"<link>https://itch.io/games/top-sellers</link>", channel.encode(), 1)
+    result = parse_feed(raw, DEFAULT_FEED_URL + "?page=2", 2)
+    if accepted:
+        assert result.status == "success" and len(result.products) == 36
+    else:
+        assert result.status == "failed" and not result.products
+        assert result.errors[0].startswith("wrong_feed: the channel is ")
+    on_sale = parse_feed((FIXTURES / "on-sale-page-1.xml").read_bytes(), DEFAULT_FEED_URL, 1)
+    assert on_sale.errors == [
+        "wrong_feed: the channel is https://itch.io/games/on-sale, not "
+        "https://itch.io/games/top-sellers"
+    ]
 
 
 @pytest.mark.parametrize(
