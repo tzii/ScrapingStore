@@ -56,6 +56,10 @@ class LoopbackSite:
         return [b - a for a, b in zip(times, times[1:], strict=False)]
 
 
+DRIP = "X-Loopback-Drip"
+SHORT = "X-Loopback-Short"
+
+
 def serve(site: LoopbackSite) -> Iterator[LoopbackSite]:
     counts: Dict[str, int] = {}
     lock = threading.Lock()
@@ -73,12 +77,23 @@ def serve(site: LoopbackSite) -> Iterator[LoopbackSite]:
                 count = counts[self.path]
             handler = site.routes.get(urlsplit(self.path).path)
             status, headers, body = handler(self.path, count) if handler else html("", 404)
+            headers = dict(headers)
+            # Test-only controls, not sent: DRIP sends the body one byte every that many
+            # seconds; SHORT declares a Content-Length that many bytes longer than the body.
+            drip = float(headers.pop(DRIP, 0) or 0)
+            short = int(headers.pop(SHORT, 0) or 0)
             self.send_response(status)
             for name, value in headers.items():
                 self.send_header(name, value)
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(body) + short))
             self.end_headers()
-            self.wfile.write(body)
+            if not drip:
+                self.wfile.write(body)
+                return
+            for index in range(len(body)):
+                self.wfile.write(body[index : index + 1])
+                self.wfile.flush()
+                time.sleep(drip)
 
     class _Server(ThreadingHTTPServer):
         def handle_error(self, request: object, client_address: object) -> None:

@@ -69,17 +69,31 @@ def _fetch_robots_txt(
     Retry-After), or for a redirect (status, its Location, Retry-After), or (None, error,
     None) when unreachable. A fetch function given to RobotsPolicy may return just the
     first two."""
+    from scrapingstore.transport.bounded import get_within
+
+    seen: Dict[str, Optional[str]] = {}
+
+    def note_headers(response: Any) -> None:
+        seen["retry_after"] = response.headers.get("Retry-After")
+
     try:
-        response = requests.get(
-            url, headers={"User-Agent": user_agent}, timeout=timeout, allow_redirects=False
+        # The whole response, body included, within `timeout` (bounded by the run deadline).
+        response, content = get_within(
+            requests,
+            url,
+            timeout,
+            on_headers=note_headers,
+            max_bytes=ROBOTS_MAX_BYTES,
+            headers={"User-Agent": user_agent},
+            allow_redirects=False,
         )
     except requests.RequestException as exc:
-        return None, f"{type(exc).__name__}: {exc}", None
-    retry_after = response.headers.get("Retry-After")
+        return None, f"{type(exc).__name__}: {exc}", seen.get("retry_after")
+    retry_after = seen.get("retry_after")
     if response.status_code in REDIRECT_STATUSES:
         return response.status_code, response.headers.get("Location") or "", retry_after
     # A UTF-8 byte order mark is not part of the first line (RFC 9309 2.2: UTF-8 text).
-    body = response.content[:ROBOTS_MAX_BYTES].decode("utf-8-sig", errors="replace")
+    body = content[:ROBOTS_MAX_BYTES].decode("utf-8-sig", errors="replace")
     return response.status_code, body, retry_after
 
 

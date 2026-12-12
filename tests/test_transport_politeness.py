@@ -15,7 +15,7 @@ from scrapingstore.cli.app import app
 from scrapingstore.transport.collector import AutoScraper
 from scrapingstore.transport.http import StaticScraper
 from scrapingstore.transport.rate_limit import RequestPacer
-from tests.loopback import LoopbackSite, Reply, html, page_number, redirect, serve
+from tests.loopback import DRIP, SHORT, LoopbackSite, Reply, html, page_number, redirect, serve
 from tests.test_collection_integrity import card_html
 
 # Server-side arrival times: allow for scheduling jitter between "request sent" and
@@ -477,3 +477,87 @@ def test_cancelling_auto_mode_saves_the_pages_it_collected(site, tmp_path, monke
     assert len(saved) == 1
     assert saved[0]["status"] == "cancelled"
     assert (saved[0]["pages_attempted"], saved[0]["products_accepted"]) == (2, 1)
+
+
+# --- Sixth review: the deadline covers the whole response, and a broken body keeps its
+# Retry-After ---
+
+
+def _dripping(reply: Reply, every: float = 0.3) -> Reply:
+    status, headers, body = reply
+    return status, {**headers, DRIP: str(every)}, body
+
+
+def test_a_slowly_dripping_listing_body_does_not_outrun_the_run_timeout(
+    site, tmp_path, monkeypatch
+):
+    """Sixth review: a listing sending one byte every 0.4 s was read to the end, 2.6 s into
+    a 1 s run, and its product was saved."""
+    import time
+
+    site.routes["/products"] = lambda path, count: _dripping(listing(path, count))
+    monkeypatch.setenv("RESPECT_ROBOTS", "0")
+    started = time.monotonic()
+    result = _cli_scrape(
+        site, tmp_path, monkeypatch, "--pages", "1", "--delay", "0", "--run-timeout", "1"
+    )
+    assert time.monotonic() - started < 1.0 + 0.3 + 0.5, result.output
+    assert "0 products saved" in result.output
+
+
+def test_a_slowly_dripping_robots_txt_does_not_outrun_the_run_timeout(
+    site, real_robots, tmp_path, monkeypatch
+):
+    import time
+
+    site.routes["/robots.txt"] = lambda path, count: _dripping(
+        (200, {}, b"User-agent: *\nAllow: /")
+    )
+    site.routes["/products"] = listing
+    started = time.monotonic()
+    result = _cli_scrape(
+        site, tmp_path, monkeypatch, "--pages", "1", "--delay", "0", "--run-timeout", "1"
+    )
+    assert time.monotonic() - started < 1.0 + 0.3 + 0.5
+    assert result.exit_code == 1, result.output
+    assert site.paths() == ["/robots.txt"]
+
+
+def test_a_broken_body_keeps_its_retry_after(site):
+    """Sixth review: a 200 with Retry-After: 4 whose body was cut short was followed by
+    page 2 0.05 s later."""
+
+    def respond(path: str, count: int) -> Reply:
+        if page_number(path) == 1:
+            status, headers, body = listing(path, count)
+            return status, {**headers, "Retry-After": "1", SHORT: "1"}, body
+        return listing(path, count)
+
+    site.routes["/products"] = respond
+    run = _static(site, delay=0, max_attempts=1).scrape(max_pages=2)
+    assert site.paths() == ["/products", "/products?page=2"]
+    assert site.gaps()[0] >= 1.0
+    assert run.pages[0].errors and not run.pages[0].products
+
+
+def test_a_broken_detail_body_keeps_its_retry_after(site, tmp_path, monkeypatch):
+    detail = (
+        '<meta property="og:availability" content="InStock"><div class="product-info-wrapper">'
+        '<h2 class="title">A product</h2><p class="availability">In Stock</p></div>'
+    )
+    site.routes["/products"] = lambda path, count: html(
+        f"<body>{card_html(identity='1')}{card_html(identity='2')}</body>"
+    )
+    site.routes["/products/1"] = lambda path, count: (
+        200,
+        {"Content-Type": "text/html", "Retry-After": "1", SHORT: "1"},
+        detail.encode(),
+    )
+    site.routes["/products/2"] = lambda path, count: html(detail)
+    monkeypatch.setenv("MAX_RETRIES", "0")
+    monkeypatch.setenv("RESPECT_ROBOTS", "0")
+    result = _cli_scrape(
+        site, tmp_path, monkeypatch, "--pages", "1", "--delay", "0", "--stock-from-details"
+    )
+    assert site.paths() == ["/products", "/products/1", "/products/2"], result.output
+    assert site.gaps()[1] >= 1.0

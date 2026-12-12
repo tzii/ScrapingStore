@@ -14,6 +14,7 @@ from scrapingstore.ledger.models import Product
 from scrapingstore.logger import get_logger
 from scrapingstore.sources.oxylabs import extract_price, parse_card
 from scrapingstore.sources.results import PageResult, ScrapeRunResult
+from scrapingstore.transport.bounded import get_within
 from scrapingstore.transport.collector import BaseScraper
 from scrapingstore.transport.rate_limit import (
     REDIRECT_STATUSES,
@@ -113,29 +114,44 @@ class StaticScraper(BaseScraper):
                 return result
             retry_after = None
             started = time.perf_counter()
+            asked_for: Dict[str, Optional[str]] = {}
+
+            def note_headers(
+                response: Any, asked_for: Dict[str, Optional[str]] = asked_for
+            ) -> None:
+                # A Retry-After holds back every later request to the site, whatever the
+                # status (a 3xx, a 507 or a 200 may carry one), retried or not, and even
+                # when the body that follows breaks off or arrives too slowly.
+                response_headers: Any = getattr(response, "headers", None)
+                asked_for["retry_after"] = (
+                    response_headers.get("Retry-After")
+                    if hasattr(response_headers, "get")
+                    else None
+                )
+                asked = retry_after_seconds(asked_for["retry_after"])
+                if asked is not None:
+                    self.pacer.cool_down(asked)
+
             try:
                 timeout_val = min(self.timeout, self.remaining(deadline))
                 headers = {"If-None-Match": self._etags[url]} if url in self._etags else None
                 try:
-                    response = self.session.get(
-                        url, timeout=timeout_val, headers=headers, allow_redirects=False
+                    # The whole response, body included, must arrive within timeout_val,
+                    # which is never past the run deadline.
+                    response, body = get_within(
+                        self.session,
+                        url,
+                        timeout_val,
+                        on_headers=note_headers,
+                        headers=headers,
+                        allow_redirects=False,
                     )
                 finally:
                     self.pacer.finished()
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
                 result.http_status = response.status_code
                 result.elapsed_ms = round(elapsed_ms, 2)
-                response_headers: Any = getattr(response, "headers", None)
-                retry_after = (
-                    response_headers.get("Retry-After")
-                    if hasattr(response_headers, "get")
-                    else None
-                )
-                # A Retry-After holds back every later request to the site, whatever the
-                # status (a 3xx, a 507 or a 200 may carry one), retried or not.
-                asked = retry_after_seconds(retry_after)
-                if asked is not None:
-                    self.pacer.cool_down(asked)
+                retry_after = asked_for.get("retry_after")
                 if 200 <= response.status_code < 300:
                     etag = (
                         response.headers.get("ETag")
@@ -145,11 +161,11 @@ class StaticScraper(BaseScraper):
                     )
                     if etag:
                         self._etags[url] = etag
-                    parsed = self.adapter.parse_page(response.content, url, number)
+                    parsed = self.adapter.parse_page(body, url, number)
                     parsed.attempts = attempt
                     parsed.http_status = response.status_code
                     parsed.elapsed_ms = result.elapsed_ms
-                    parsed.bytes_received = len(response.content)
+                    parsed.bytes_received = len(body)
                     return parsed
                 if response.status_code in REDIRECT_STATUSES:
                     target = (

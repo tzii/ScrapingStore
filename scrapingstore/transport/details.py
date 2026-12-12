@@ -23,6 +23,7 @@ import requests
 from scrapingstore.config import get_settings
 from scrapingstore.ledger.models import Product
 from scrapingstore.sources.results import DetailPageResult, ScrapeRunResult
+from scrapingstore.transport.bounded import get_within
 from scrapingstore.transport.rate_limit import (
     TRANSIENT_STATUSES,
     RequestPacer,
@@ -238,9 +239,24 @@ class HttpDetailFetcher:
             outcome.attempts = attempt
             request_timeout = self.timeout if left is None else max(0.001, min(self.timeout, left))
             retry_after: Optional[str] = None
+
+            def note_headers(response: Any) -> None:
+                # Any response may ask the crawler to wait (the next product's page waits
+                # too), even one whose body then breaks off or arrives too slowly.
+                asked = retry_after_seconds(response.headers.get("Retry-After"))
+                if asked is not None:
+                    self.pacer.cool_down(asked)
+
             try:
                 try:
-                    response = self.session.get(url, timeout=request_timeout, allow_redirects=False)
+                    # Body included, within request_timeout (never past the run deadline).
+                    response, body = get_within(
+                        self.session,
+                        url,
+                        request_timeout,
+                        on_headers=note_headers,
+                        allow_redirects=False,
+                    )
                 finally:  # the next request also waits `delay` after this response
                     self.pacer.finished()
             except _TRANSIENT_ERRORS as exc:
@@ -255,17 +271,13 @@ class HttpDetailFetcher:
                 outcome.http_status = response.status_code
                 outcome.elapsed_ms = round((finished - started) * 1000.0, 2)
                 retry_after = response.headers.get("Retry-After")
-                # Any response may ask the crawler to wait; the next product's page waits too.
-                asked = retry_after_seconds(retry_after)
-                if asked is not None:
-                    self.pacer.cool_down(asked)
                 late = self._left(finished)
                 if late is not None and late < 0:
                     outcome.errors = ["response arrived after the run deadline"]
                     outcome.reason = "run deadline exceeded while the detail page was fetched"
                     return outcome
                 if 200 <= response.status_code < 300:
-                    outcome.content = response.content
+                    outcome.content = body
                     outcome.errors = []
                     return outcome
                 if 300 <= response.status_code < 400:
