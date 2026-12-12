@@ -8,6 +8,7 @@ from typing import Dict, List, Literal, Optional
 from urllib.parse import urljoin
 
 from playwright.async_api import (
+    APIResponse,
     BrowserContext,
     Page,
     Response,
@@ -24,7 +25,15 @@ from playwright.async_api import (
 from scrapingstore.config import get_settings
 from scrapingstore.sources.results import PageResult, ScrapeRunResult
 from scrapingstore.transport.collector import BaseScraper
-from scrapingstore.transport.rate_limit import REDIRECT_STATUSES, TRANSIENT_STATUSES, retry_delay
+from scrapingstore.transport.rate_limit import (
+    REDIRECT_STATUSES,
+    TRANSIENT_STATUSES,
+    RequestPacer,
+    RobotsPolicy,
+    as_sent,
+    retry_after_seconds,
+    retry_delay,
+)
 
 _BLOCKED_RESOURCE_TYPES = {"image", "media", "font"}
 _MAX_REFUSALS_RECORDED = 50
@@ -52,12 +61,15 @@ class BrowserScraper(BaseScraper):
     is refused, and the rest is fetched without following redirects. Chromium follows a
     redirect without asking the route handler again, so a 3xx is handed back without its
     Location: the page or resource is not loaded and a page records where it pointed.
-    Page loads go one at a time, however many pages render at once: each attempt and retry
-    holds the run's request slot from before goto() until its response has arrived, so the
-    next page request starts at least `delay` after it and never while it is in flight. The
-    wait for the slot is not counted in the navigation timeout. A page may not navigate on
-    its own (a script or meta refresh redirect): such a request is refused and recorded, like
-    a redirect. The scripts and data a page loads while rendering are not spaced.
+    Requests go one at a time per origin, however many pages render at once, each starting
+    at least `delay` (or that origin's Crawl-delay) after the previous one's response: a
+    page load holds the site's request slot from before goto() until its document has
+    arrived (that wait is not counted in the navigation timeout), and every script, style
+    or data request a page makes while rendering takes the slot of its own origin in turn
+    (that wait does count, so a page with many scripts renders slowly). A Retry-After on any
+    response holds its origin back; so does a 429 or 5xx. A page may not navigate on its own
+    (a script or meta refresh redirect): such a request is refused and recorded, like a
+    redirect.
     """
 
     def __init__(
@@ -78,6 +90,40 @@ class BrowserScraper(BaseScraper):
         # The page whose goto() is in progress may make one main-frame request: that one.
         self._navigation_allowed: Dict[Page, int] = {}
         self._self_redirects: Dict[Page, str] = {}
+        # Pages whose goto() holds the site's request slot until their document arrives, and
+        # the attempt it is (for the backoff after a 429/5xx).
+        self._holding_slot: Dict[Page, int] = {}
+        # One pacer per origin other than the site's (the site's is self.pacer).
+        self._origin_pacers: Dict[str, RequestPacer] = {}
+        self._deadline: Optional[float] = None
+
+    def _pacer_for(self, url: str) -> RequestPacer:
+        origin = RobotsPolicy._origin(as_sent(url))
+        if origin == RobotsPolicy._origin(as_sent(self.page_url(1))):
+            return self.pacer
+        pacer = self._origin_pacers.get(origin)
+        if pacer is None:
+            pacer = self._origin_pacers[origin] = RequestPacer(self.delay)
+            if self.robots is not None:  # its robots.txt request is spaced with the rest
+                self.robots.pace(url, pacer, deadline=self._deadline)
+        return pacer
+
+    @staticmethod
+    def _hold_back(pacer: RequestPacer, response: Optional[APIResponse], attempt: int) -> None:
+        """A Retry-After on any response, or a 429/5xx or failed fetch (None), holds the
+        origin's next request back."""
+        if response is None:
+            pacer.cool_down(retry_delay(attempt, None))
+            return
+        asked = retry_after_seconds(response.headers.get("retry-after"))
+        if asked is not None:
+            pacer.cool_down(asked)
+        elif response.status in TRANSIENT_STATUSES:
+            pacer.cool_down(retry_delay(attempt, None))
+
+    def _release_page_slot(self, page: Page) -> None:
+        if self._holding_slot.pop(page, None) is not None:
+            self.pacer.release_async()
 
     async def _route(self, route: Route) -> None:
         request = route.request
@@ -95,22 +141,35 @@ class BrowserScraper(BaseScraper):
                 self._self_redirects.setdefault(request.frame.page, request.url)
                 await route.abort("blockedbyclient")
                 return
+            pacer = self.pacer if page_request else self._pacer_for(request.url)
             if self.robots is not None:
                 refusal = await asyncio.to_thread(self.robots_block, request.url)
                 if refusal:
                     self.refused_requests.append(refusal)
                     await route.abort("blockedbyclient")
                     return
+                crawl_delay = self.robots.check(request.url).crawl_delay  # cached by now
+                if crawl_delay is not None and not page_request:
+                    pacer.raise_delay(crawl_delay)
             if page_request:
-                self._navigation_allowed[request.frame.page] -= 1
-            try:
-                response = await route.fetch(max_redirects=0, timeout=self.timeout * 1000)
-            except PlaywrightError as exc:
-                await route.abort(_abort_code(str(exc)))
+                # goto() took the site's slot for this request; it is released once the
+                # document has arrived, so the page's own scripts can then take it in turn.
+                page = request.frame.page
+                self._navigation_allowed[page] -= 1
+                try:
+                    response = await self._fetch(route)
+                    self._hold_back(pacer, response, self._holding_slot.get(page, 1))
+                finally:
+                    self._release_page_slot(page)
+            else:
+                async with pacer.slot_async(self._deadline) as may_start:
+                    if not may_start:
+                        await route.abort("timedout")
+                        return
+                    response = await self._fetch(route)
+                    self._hold_back(pacer, response, 1)
+            if response is None:
                 return
-            finally:
-                if page_request:
-                    self.pacer.finished()
             if response.status in REDIRECT_STATUSES:
                 target = response.headers.get("location")
                 self.refused_redirects[request.url] = urljoin(request.url, target) if target else ""
@@ -120,6 +179,14 @@ class BrowserScraper(BaseScraper):
             await route.fulfill(response=response)
         except PlaywrightError:
             pass  # the page closed while the request was in flight
+
+    async def _fetch(self, route: Route) -> Optional[APIResponse]:
+        """Fetch a routed request without following redirects; None once it is aborted."""
+        try:
+            return await route.fetch(max_redirects=0, timeout=self.timeout * 1000)
+        except PlaywrightError as exc:
+            await route.abort(_abort_code(str(exc)))
+            return None
 
     def scrape(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
         try:
@@ -131,6 +198,7 @@ class BrowserScraper(BaseScraper):
     async def scrape_async(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
         run = self.new_run(max_pages, "browser")
         deadline = self.start_deadline()
+        self._deadline = deadline
         settings = get_settings()
         browser = None
         context = None
@@ -283,29 +351,30 @@ class BrowserScraper(BaseScraper):
             if not self.remaining(deadline):
                 result.errors = ["run deadline exceeded"]
                 return result
-            # Hold the request slot until the response is in: the wait happens before goto(),
-            # so it is not taken from the navigation timeout.
-            async with self.pacer.slot_async(deadline) as may_start:
-                if not may_start:
-                    result.errors = ["run deadline exceeded"]
-                    return result
-                started = time.perf_counter()
-                response: Optional[Response] = None
-                failure: Optional[PlaywrightError] = None
-                self._navigation_allowed[page] = 1
-                try:
-                    response = await page.goto(
-                        result.url,
-                        timeout=max(1, min(self.timeout, self.remaining(deadline)) * 1000),
-                        wait_until="domcontentloaded",
-                    )
-                except PlaywrightError as exc:
-                    failure = exc
-                finally:
-                    self._navigation_allowed.pop(page, None)
-                result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
-                # Judged before the slot is released, so a cooldown holds the next request back.
-                verdict = self._judge(result, response, failure, deadline)
+            # Take the site's request slot before goto(), so the wait is not taken from the
+            # navigation timeout. The route handler releases it once the document has arrived
+            # (and applies any cooldown first); if no request was made, it is released here.
+            if not await self.pacer.acquire_async(deadline):
+                result.errors = ["run deadline exceeded"]
+                return result
+            self._holding_slot[page] = attempt
+            started = time.perf_counter()
+            response: Optional[Response] = None
+            failure: Optional[PlaywrightError] = None
+            self._navigation_allowed[page] = 1
+            try:
+                response = await page.goto(
+                    result.url,
+                    timeout=max(1, min(self.timeout, self.remaining(deadline)) * 1000),
+                    wait_until="domcontentloaded",
+                )
+            except PlaywrightError as exc:
+                failure = exc
+            finally:
+                self._navigation_allowed.pop(page, None)
+                self._release_page_slot(page)
+            result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            verdict = self._judge(result, response, failure, deadline)
             if verdict == "render":
                 rendered = await self._read_rendered(page, result, deadline, started)
                 target = self._self_redirects.get(page)

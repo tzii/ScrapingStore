@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin
 
 import requests
@@ -15,7 +15,12 @@ from scrapingstore.logger import get_logger
 from scrapingstore.sources.oxylabs import extract_price, parse_card
 from scrapingstore.sources.results import PageResult, ScrapeRunResult
 from scrapingstore.transport.collector import BaseScraper
-from scrapingstore.transport.rate_limit import REDIRECT_STATUSES, TRANSIENT_STATUSES, retry_delay
+from scrapingstore.transport.rate_limit import (
+    REDIRECT_STATUSES,
+    TRANSIENT_STATUSES,
+    retry_after_seconds,
+    retry_delay,
+)
 
 logger = get_logger(__name__)
 
@@ -120,6 +125,17 @@ class StaticScraper(BaseScraper):
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
                 result.http_status = response.status_code
                 result.elapsed_ms = round(elapsed_ms, 2)
+                response_headers: Any = getattr(response, "headers", None)
+                retry_after = (
+                    response_headers.get("Retry-After")
+                    if hasattr(response_headers, "get")
+                    else None
+                )
+                # A Retry-After holds back every later request to the site, whatever the
+                # status (a 3xx, a 507 or a 200 may carry one), retried or not.
+                asked = retry_after_seconds(retry_after)
+                if asked is not None:
+                    self.pacer.cool_down(asked)
                 if 200 <= response.status_code < 300:
                     etag = (
                         response.headers.get("ETag")
@@ -147,11 +163,6 @@ class StaticScraper(BaseScraper):
                 result.errors = [f"HTTP {response.status_code}"]
                 if response.status_code not in TRANSIENT_STATUSES:
                     return result
-                retry_after = (
-                    response.headers.get("Retry-After")
-                    if hasattr(getattr(response, "headers", None), "get")
-                    else None
-                )
             except (requests.Timeout, requests.ConnectionError) as exc:
                 result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 result.errors = [f"{type(exc).__name__}: {exc}"]

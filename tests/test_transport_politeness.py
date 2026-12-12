@@ -363,3 +363,59 @@ def test_doctor_probe_waits_the_crawl_delay_after_robots_txt(
     assert result.exit_code == 0, result.output
     assert site.paths() == ["/robots.txt", "/products"]
     assert site.gaps()[0] >= 1.2
+
+
+# --- Fifth review: Retry-After on any response, and the deadline over robots.txt ---
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        (507, {"Retry-After": "1"}, b"insufficient storage"),
+        (404, {"Retry-After": "1"}, b"not here"),
+        (302, {"Location": "/elsewhere", "Retry-After": "1"}, b""),
+    ],
+)
+def test_a_retry_after_on_any_status_holds_back_the_next_page(site, reply):
+    """Fifth review: a 507 with Retry-After: 3 was followed by page 2 0.05 s later, because
+    only a 429/5xx that could be retried had its Retry-After read."""
+
+    def respond(path: str, count: int) -> Reply:
+        return reply if page_number(path) == 1 else listing(path, count)
+
+    site.routes["/products"] = respond
+    run = _static(site, delay=0, max_attempts=2).scrape(max_pages=2)
+    assert [p.http_status for p in run.pages] == [reply[0], 200]
+    assert site.paths() == ["/products", "/products?page=2"]
+    assert site.gaps()[0] >= 1.0
+
+
+def test_a_robots_redirect_waits_out_its_retry_after(site, real_robots):
+    """Fifth review: a robots.txt 302 with Retry-After: 3 was followed 0.05 s later."""
+    site.routes["/robots.txt"] = lambda path, count: (
+        302,
+        {"Location": "/rules.txt", "Retry-After": "1"},
+        b"",
+    )
+    site.routes["/rules.txt"] = lambda path, count: (200, {}, b"User-agent: *\nAllow: /")
+    policy = _rate_limit.RobotsPolicy("ScrapingStore/test", timeout=5)
+    policy.pace(site.url("/products"), RequestPacer(0.05))
+    assert policy.check(site.url("/products")).allowed
+    assert site.paths() == ["/robots.txt", "/rules.txt"]
+    assert site.gaps()[0] >= 1.0
+
+
+def test_the_run_timeout_also_bounds_the_robots_txt_request(
+    site, real_robots, tmp_path, monkeypatch
+):
+    """Fifth review: with --run-timeout 1 and --delay 1.1, a robots.txt redirect was followed
+    at 1.1 s and page 1 fetched at 2.2 s, and the run exited 0."""
+    site.routes["/robots.txt"] = lambda path, count: redirect("/rules.txt")
+    site.routes["/rules.txt"] = lambda path, count: (200, {}, b"User-agent: *\nAllow: /")
+    site.routes["/products"] = listing
+    result = _cli_scrape(
+        site, tmp_path, monkeypatch, "--pages", "1", "--delay", "1.1", "--run-timeout", "1"
+    )
+    assert result.exit_code == 1, result.output
+    assert site.paths() == ["/robots.txt"]
+    assert "run deadline exceeded before robots.txt was fetched" in " ".join(result.output.split())

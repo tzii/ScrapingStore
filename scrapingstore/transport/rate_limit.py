@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
-from typing import AsyncIterator, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -25,19 +25,30 @@ TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
 
+def retry_after_seconds(header: Optional[str]) -> Optional[float]:
+    """Seconds a Retry-After header asks for (delta-seconds or an HTTP date), or None when it
+    is absent or unreadable. A server may send it with any response (RFC 9110 10.2.3: 3xx,
+    429, 503 and others); every request to that site then waits at least that long."""
+    if not header or not isinstance(header, str):
+        return None
+    try:
+        seconds = float(header)
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(header)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+        except (ValueError, TypeError, OverflowError):
+            return None
+    return max(0.0, seconds) if seconds == seconds else None  # NaN is unreadable
+
+
 def retry_delay(attempt: int, header: Optional[str], *, backoff: Optional[float] = None) -> float:
     """Compute bounded retry delay, honoring Retry-After headers when present."""
-    if header:
-        try:
-            return max(0.0, float(header))
-        except ValueError:
-            try:
-                retry_at = parsedate_to_datetime(header)
-                if retry_at.tzinfo is None:
-                    retry_at = retry_at.replace(tzinfo=timezone.utc)
-                return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
-            except (ValueError, TypeError, OverflowError):
-                pass
+    asked = retry_after_seconds(header)
+    if asked is not None:
+        return asked
     base = get_settings().retry_backoff if backoff is None else backoff
     return float(min(30.0, base * 2 ** (attempt - 1)))
 
@@ -48,21 +59,28 @@ ROBOTS_MAX_BYTES = 500 * 1024  # RFC 9309 2.5: parse at least 500 KiB
 ROBOTS_MAX_REDIRECTS = 5  # RFC 9309 2.3.1.2: follow at least five consecutive redirects
 
 
-def _fetch_robots_txt(url: str, user_agent: str, timeout: float) -> Tuple[Optional[int], str]:
-    """One GET of robots.txt, redirects not followed: returns (HTTP status, body), or for a
-    redirect (status, its Location), or (None, error) when unreachable."""
+RobotsFetch = Callable[..., Tuple[Any, ...]]
+
+
+def _fetch_robots_txt(
+    url: str, user_agent: str, timeout: float
+) -> Tuple[Optional[int], str, Optional[str]]:
+    """One GET of robots.txt, redirects not followed: returns (HTTP status, body,
+    Retry-After), or for a redirect (status, its Location, Retry-After), or (None, error,
+    None) when unreachable. A fetch function given to RobotsPolicy may return just the
+    first two."""
     try:
         response = requests.get(
             url, headers={"User-Agent": user_agent}, timeout=timeout, allow_redirects=False
         )
     except requests.RequestException as exc:
-        return None, f"{type(exc).__name__}: {exc}"
+        return None, f"{type(exc).__name__}: {exc}", None
+    retry_after = response.headers.get("Retry-After")
     if response.status_code in REDIRECT_STATUSES:
-        return response.status_code, response.headers.get("Location") or ""
+        return response.status_code, response.headers.get("Location") or "", retry_after
     # A UTF-8 byte order mark is not part of the first line (RFC 9309 2.2: UTF-8 text).
-    return response.status_code, response.content[:ROBOTS_MAX_BYTES].decode(
-        "utf-8-sig", errors="replace"
-    )
+    body = response.content[:ROBOTS_MAX_BYTES].decode("utf-8-sig", errors="replace")
+    return response.status_code, body, retry_after
 
 
 _UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
@@ -237,7 +255,7 @@ class RobotsPolicy:
         user_agent: Optional[str] = None,
         *,
         timeout: float = 5.0,
-        fetch: Optional[Callable[[str, str, float], Tuple[Optional[int], str]]] = None,
+        fetch: Optional[RobotsFetch] = None,
     ) -> None:
         self.user_agent = user_agent or get_settings().user_agent
         self.timeout = timeout
@@ -245,18 +263,20 @@ class RobotsPolicy:
         self._origins: Dict[str, Tuple[Optional[RobotsRules], str, str]] = {}
         # The browser checks subresources from worker threads; one fetch per origin.
         self._lock = threading.Lock()
-        # Origins whose robots.txt requests share a run's spacing (see pace()).
-        self._pacers: Dict[str, "RequestPacer"] = {}
+        # Origins whose robots.txt requests share a run's spacing and deadline (see pace()).
+        self._pacers: Dict[str, Tuple["RequestPacer", Optional[float]]] = {}
 
     @staticmethod
     def _origin(url: str) -> str:
         parts = urlsplit(url)
         return f"{parts.scheme}://{parts.netloc.lower()}"
 
-    def pace(self, url: str, pacer: "RequestPacer") -> None:
+    def pace(self, url: str, pacer: "RequestPacer", *, deadline: Optional[float] = None) -> None:
         """Space robots.txt requests for url's origin (each redirect hop included) with the
-        run's other requests to it, so the robots.txt request counts like any page."""
-        self._pacers[self._origin(as_sent(url))] = pacer
+        run's other requests to it, so the robots.txt request counts like any page: it waits
+        for the spacing, honours a Retry-After, and does not start at or after `deadline`
+        (a time.monotonic() value), which also bounds its timeout."""
+        self._pacers[self._origin(as_sent(url))] = (pacer, deadline)
 
     def _rules_for(self, url: str) -> Tuple[Optional[RobotsRules], str, str]:
         origin = self._origin(url)
@@ -286,16 +306,25 @@ class RobotsPolicy:
         """Fetch robots.txt, following redirects one hop at a time; each hop is a request of
         its own, spaced by the origin's pacer when it has one. Returns (status, body, URL)."""
         fetch = self._fetch or _fetch_robots_txt
-        pacer = self._pacers.get(self._origin(robots_url))
+        pacer, deadline = self._pacers.get(self._origin(robots_url), (None, None))
         url = robots_url
         for _hop in range(ROBOTS_MAX_REDIRECTS + 1):
+            timeout = self.timeout
             if pacer is not None:
-                pacer.wait_sync()
+                if not pacer.wait_sync(deadline):
+                    return None, "run deadline exceeded before robots.txt was fetched", url
+                if deadline is not None:
+                    timeout = max(0.001, min(timeout, deadline - time.monotonic()))
             try:
-                status, body = fetch(url, self.user_agent, self.timeout)
+                status, body, *rest = fetch(url, self.user_agent, timeout)
             finally:
                 if pacer is not None:
                     pacer.finished()
+            asked = retry_after_seconds(rest[0] if rest else None)
+            if pacer is not None and asked is not None:
+                pacer.cool_down(asked)  # any response may ask for it, a redirect included
+            if deadline is not None and time.monotonic() >= deadline:
+                return None, "run deadline exceeded while robots.txt was fetched", url
             if status not in REDIRECT_STATUSES:
                 return status, body, url
             if not body.strip():
@@ -399,25 +428,44 @@ class RequestPacer:
         next request starts `delay` after it, never while it is still in flight. Holders are
         served in arrival order.
         """
+        if not await self.acquire_async(deadline):
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            self.release_async()
+
+    async def acquire_async(self, deadline: Optional[float] = None) -> bool:
+        """Take the request slot as slot_async does, without a block around it: True once the
+        request may start (the caller then must call release_async() exactly once, when the
+        response has arrived), False when it could only start at or after the deadline."""
         loop = asyncio.get_running_loop()
         if self._async_lock is None or self._async_loop is not loop:
             self._async_lock, self._async_loop = asyncio.Lock(), loop
+        lock = self._async_lock
         # No timeout on the acquire itself: the caller's own deadline cancels this task, and
         # an in-place cancelled Lock.acquire never leaves the lock taken.
-        async with self._async_lock:
+        await lock.acquire()
+        try:
             while True:
                 wait = self._wait_needed(deadline)
                 if wait is None:
-                    break
+                    lock.release()
+                    return False
                 if wait <= 0:
                     self._started()
-                    try:
-                        yield True
-                    finally:
-                        self.finished()
-                    return
+                    return True
                 await asyncio.sleep(wait)
-        yield False
+        except BaseException:
+            lock.release()
+            raise
+
+    def release_async(self) -> None:
+        """End the request acquire_async() started: the next one waits `delay` from now."""
+        self.finished()
+        if self._async_lock is not None and self._async_lock.locked():
+            self._async_lock.release()
 
 
 class HostRateLimiter:

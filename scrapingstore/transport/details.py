@@ -27,6 +27,7 @@ from scrapingstore.transport.rate_limit import (
     TRANSIENT_STATUSES,
     RequestPacer,
     RobotsPolicy,
+    retry_after_seconds,
     retry_delay,
 )
 
@@ -253,6 +254,11 @@ class HttpDetailFetcher:
                 finished = time.monotonic()
                 outcome.http_status = response.status_code
                 outcome.elapsed_ms = round((finished - started) * 1000.0, 2)
+                retry_after = response.headers.get("Retry-After")
+                # Any response may ask the crawler to wait; the next product's page waits too.
+                asked = retry_after_seconds(retry_after)
+                if asked is not None:
+                    self.pacer.cool_down(asked)
                 late = self._left(finished)
                 if late is not None and late < 0:
                     outcome.errors = ["response arrived after the run deadline"]
@@ -270,7 +276,6 @@ class HttpDetailFetcher:
                 outcome.errors = [f"HTTP {response.status_code}"]
                 if response.status_code not in TRANSIENT_STATUSES:
                     return outcome
-                retry_after = response.headers.get("Retry-After")
             # Transient failure: cool down before the next request to this host, whether it
             # is a retry of this page or the next product's page.
             self.pacer.cool_down(retry_delay(attempt, retry_after))

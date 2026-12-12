@@ -272,3 +272,38 @@ def test_page_is_closed_when_async_collection_is_cancelled():
         page.close.assert_awaited_once()
 
     asyncio.run(scenario())
+
+
+# --- Fifth review: the scripts and data a page loads are paced per origin too ---
+
+
+def test_a_page_s_scripts_are_spaced_like_its_pages(site):
+    """Fifth review: with Crawl-delay 0.4 a page's two same-origin scripts arrived 0.019 s
+    after the page and 0.002 s after each other."""
+    site.routes["/products"] = lambda path, count: html(
+        "<body><script src='/a.js'></script><script src='/b.js'></script>"
+        f"{card_html(identity=str(page_number(path)))}</body>"
+    )
+    for script in ("/a.js", "/b.js"):
+        site.routes[script] = lambda path, count: (
+            200,
+            {"Content-Type": "application/javascript"},
+            b"",
+        )
+    run = BrowserScraper(site.url("/products"), delay=0.4, concurrency=3, timeout=10).scrape(2)
+    assert run.status == "complete" and len(run.products) == 2
+    assert sorted(site.paths()) == sorted(
+        ["/products", "/products?page=2"] + ["/a.js", "/b.js"] * 2
+    )
+    assert min(site.gaps()) >= 0.4 - 0.03
+
+
+def test_a_script_s_retry_after_holds_back_the_next_page(site):
+    site.routes["/products"] = lambda path, count: html(
+        f"<body><script src='/a.js'></script>{card_html(identity=str(page_number(path)))}</body>"
+    )
+    site.routes["/a.js"] = lambda path, count: (429, {"Retry-After": "1"}, b"")
+    run = BrowserScraper(site.url("/products"), delay=0, concurrency=1, timeout=10).scrape(2)
+    assert len(run.products) == 2
+    assert site.paths()[:3] == ["/products", "/a.js", "/products?page=2"]
+    assert site.gaps()[1] >= 1.0

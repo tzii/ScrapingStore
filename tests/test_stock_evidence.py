@@ -796,3 +796,14 @@ def test_negated_and_conditional_text_does_not_confirm_in_stock(text, og, availa
         b'content="InStock"', f'content="{og}"'.encode()
     )
     assert OxylabsAdapter().parse_detail_availability(page).availability == availability
+
+
+@pytest.mark.parametrize("status", [404, 410, 301])
+def test_a_retry_after_on_any_detail_response_delays_the_next_request(status):
+    """Fifth review: a Retry-After counted only on a 429/5xx."""
+    run = few_products(2)
+    first_url = run.products[0].product_url
+    session = ScriptedSession({first_url: (status, {"Retry-After": "0.3"})})
+    collect_detail_stock(run, OxylabsAdapter(), delay=0.01, max_attempts=1, session=session)  # type: ignore[arg-type]
+    assert len(session.calls) == 2
+    assert session.calls[1]["at"] - session.calls[0]["at"] >= 0.3

@@ -335,12 +335,14 @@ def scrape(
     robots: Optional[RobotsPolicy] = None
     robots_record: Dict[str, Any] = {"checked": False, "note": "RESPECT_ROBOTS=0"}
     # One clock for every request this run sends to the site: robots.txt, listing pages
-    # (both transports in auto mode) and detail pages.
+    # (both transports in auto mode) and detail pages. --run-timeout counts from here, so it
+    # bounds the robots.txt request (and each of its redirects) too.
     pacer = RequestPacer(delay)
+    run_deadline = time.monotonic() + run_timeout
     if chosen is not None and settings.respect_robots:
         robots = RobotsPolicy(settings.user_agent)
         first_page = chosen.page_url(target_url, 1)
-        robots.pace(first_page, pacer)
+        robots.pace(first_page, pacer, deadline=run_deadline)
         decision = robots.check(first_page)
         robots_record = {
             "checked": True,
@@ -419,8 +421,7 @@ def scrape(
                 )
                 scraper.page_budget = page_budget
                 scraper.run_timeout = run_timeout
-                scraper_deadline = time.monotonic() + run_timeout
-                scraper.run_deadline = scraper_deadline  # listing and detail pages share it
+                scraper.run_deadline = run_deadline  # listing and detail pages share it
                 with progress:
                     run = scraper.scrape(max_pages=max_pages)
                     if stock_from_details and run.status not in ("failed", "cancelled"):
@@ -453,7 +454,7 @@ def scrape(
                             delay=delay,
                             timeout=scraper.timeout,
                             max_attempts=scraper.max_attempts,
-                            deadline=scraper_deadline,
+                            deadline=run_deadline,
                             on_detail=on_detail,
                             robots=robots,
                             pacer=pacer,  # the listing scraper's own: one clock per run
