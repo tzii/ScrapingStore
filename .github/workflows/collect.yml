@@ -53,8 +53,10 @@ jobs:
           SCRAPINGSTORE_HOME: ${{ github.workspace }}/collected/itch
         run: |
           set +e
+          # --run-timeout keeps both collections well inside the job's timeout-minutes, so a
+          # hung run still ends and is saved below.
           scrapingstore scrape --source itch --type static --pages 2 --delay 2 \
-            --no-dashboard --no-export
+            --run-timeout 600 --no-dashboard --no-export
           scrape=$?
           # The feed always lists games: an empty or partial run is not the day's data.
           python scripts/check_latest_run.py --db collected/itch/data/products.db --min-products 1
@@ -82,7 +84,7 @@ jobs:
           # every fetch (an injected analytics beacon), so archiving it would grow git ~1 MB
           # a day without adding evidence.
           scrapingstore scrape --type static --pages 2 --delay 1.5 --stock-from-details \
-            --no-archive-html --no-dashboard --no-export
+            --run-timeout 600 --no-archive-html --no-dashboard --no-export
           scrape=$?
           python scripts/sandbox_control.py --db collected/sandbox/data/products.db \
             --summary "$GITHUB_STEP_SUMMARY"

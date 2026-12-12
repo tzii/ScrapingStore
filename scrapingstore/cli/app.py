@@ -49,7 +49,7 @@ from scrapingstore.transport.details import (
     supports_detail_stock,
 )
 from scrapingstore.transport.http import StaticScraper
-from scrapingstore.transport.rate_limit import RequestPacer, RobotsPolicy, check_robots_txt
+from scrapingstore.transport.rate_limit import RequestPacer, RobotsPolicy
 
 app = typer.Typer(
     help="ScrapingStore: track product prices and stock across repeated collections.",
@@ -818,26 +818,39 @@ def doctor(
         checks.append(("Playwright Chromium", f"Unavailable ({type(exc).__name__})", "WARN"))
 
     if probe:
-        allowed, crawl_delay, note = check_robots_txt(settings.base_url)
+        # The probe is a request like any other: robots.txt decides, and page 1 is spaced
+        # after the robots.txt response (by the default --delay, or a longer Crawl-delay).
+        pacer = RequestPacer(1.0)
+        robots = RobotsPolicy(settings.user_agent)
+        robots.pace(settings.base_url, pacer)
+        decision = robots.check(settings.base_url)
         checks.append(
             (
                 "robots.txt",
-                f"allowed={allowed}, crawl_delay={crawl_delay} ({note})",
-                "OK" if allowed else "WARN",
+                f"allowed={decision.allowed}, crawl_delay={decision.crawl_delay} ({decision.note})",
+                "OK" if decision.allowed else "WARN",
             )
         )
-        scraper = StaticScraper(base_url=settings.base_url, delay=0)
-        try:
-            res = scraper.scrape(max_pages=1)
-            checks.append(
-                (
-                    "Page 1 Probe",
-                    f"status={res.status}, products={len(res.products)}, stop={res.stop_reason}",
-                    "OK" if res.status == "complete" else "WARN",
-                )
+        if not decision.allowed:
+            checks.append(("Page 1 Probe", "skipped: robots.txt forbids page 1", "WARN"))
+        else:
+            if decision.crawl_delay is not None:
+                pacer.raise_delay(decision.crawl_delay)
+            scraper = StaticScraper(
+                base_url=settings.base_url, delay=pacer.delay, robots=robots, pacer=pacer
             )
-        finally:
-            scraper.close()
+            try:
+                res = scraper.scrape(max_pages=1)
+                checks.append(
+                    (
+                        "Page 1 Probe",
+                        f"status={res.status}, products={len(res.products)}, "
+                        f"stop={res.stop_reason}",
+                        "OK" if res.status == "complete" else "WARN",
+                    )
+                )
+            finally:
+                scraper.close()
 
     tbl = Table(title="ScrapingStore Doctor")
     tbl.add_column("Check", style="cyan")

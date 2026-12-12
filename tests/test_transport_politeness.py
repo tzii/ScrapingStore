@@ -338,3 +338,28 @@ def test_auto_mode_keeps_one_deadline_for_the_whole_run(site, monkeypatch):
     run = AutoScraper(site.url("/products"), delay=0, timeout=5, run_timeout=1.0).scrape(3)
     assert all(arrival.at < started + 1.0 for arrival in site.arrivals)
     assert run.stop_reason == "deadline"
+
+
+def test_doctor_probe_obeys_robots_txt(site, real_robots, tmp_path, monkeypatch):
+    """GLM review: `doctor --probe` printed the robots.txt decision and fetched page 1 anyway."""
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    monkeypatch.setenv("BASE_URL", site.url("/products"))
+    site.routes["/robots.txt"] = lambda path, count: (200, {}, b"User-agent: *\nDisallow: /")
+    site.routes["/products"] = listing
+    result = CliRunner().invoke(app, ["doctor", "--probe"])
+    assert result.exit_code == 0, result.output
+    assert "skipped: robots.txt forbids page 1" in " ".join(result.output.split())
+    assert site.paths() == ["/robots.txt"]
+
+
+def test_doctor_probe_waits_the_crawl_delay_after_robots_txt(
+    site, real_robots, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    monkeypatch.setenv("BASE_URL", site.url("/products"))
+    site.routes["/robots.txt"] = lambda path, count: (200, {}, b"User-agent: *\nCrawl-delay: 1.2")
+    site.routes["/products"] = listing
+    result = CliRunner().invoke(app, ["doctor", "--probe"])
+    assert result.exit_code == 0, result.output
+    assert site.paths() == ["/robots.txt", "/products"]
+    assert site.gaps()[0] >= 1.2
