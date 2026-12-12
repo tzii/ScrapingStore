@@ -20,13 +20,9 @@ def field_coverage(products: Sequence[Product]) -> Dict[str, float]:
             "category_rate": 0.0,
         }
     known_price = sum(1 for p in products if p.price is not None)
-    known_avail = sum(
-        1 for p in products if (p.availability or "").strip().casefold() != "unknown"
-    )
+    known_avail = sum(1 for p in products if (p.availability or "").strip().casefold() != "unknown")
     real_img = sum(
-        1
-        for p in products
-        if p.image_url and not p.image_url.strip().lower().startswith("data:")
+        1 for p in products if p.image_url and not p.image_url.strip().lower().startswith("data:")
     )
     strong_id = sum(1 for p in products if p.identity_kind in ("native", "url"))
     has_cat = sum(1 for p in products if p.category)
@@ -40,6 +36,16 @@ def field_coverage(products: Sequence[Product]) -> Dict[str, float]:
     }
 
 
+def _stock_source(run: Dict[str, Any]) -> str:
+    config = run.get("configuration")
+    return str(config.get("stock_source", "listing")) if isinstance(config, dict) else "listing"
+
+
+def _recent_mean(baselines: List[Dict[str, float]], key: str) -> float:
+    recent = baselines[:5]
+    return round(sum(b.get(key, 0.0) for b in recent) / len(recent), 4)
+
+
 def evaluate_quality_gate(
     products: Sequence[Product],
     prior_runs: Optional[Sequence[Dict[str, Any]]] = None,
@@ -47,59 +53,61 @@ def evaluate_quality_gate(
     min_price_rate_drop: float = 0.25,
     min_identity_rate_drop: float = 0.25,
     absolute_price_collapse: float = 0.20,
+    parser_version: Optional[str] = None,
+    stock_source: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Compare a run's field coverage against rolling baselines to detect silent drift."""
+    """Compare a run's field coverage against rolling baselines to detect silent drift.
+
+    Price, image and identity coverage are compared with every earlier complete run. Stock
+    coverage depends on how stock was read, so it is compared only with runs that read it
+    the same way: the same parser version (3.1 stops guessing stock from buttons) and the
+    same stock source (listing cards or detail pages), when those are given.
+    """
     metrics = field_coverage(products)
     reasons: List[str] = []
 
     baselines: List[Dict[str, float]] = []
+    stock_baselines: List[Dict[str, float]] = []
     for run in prior_runs or ():
         if run.get("status") != "complete":
             continue
         qg = run.get("quality_gate")
-        if isinstance(qg, dict) and isinstance(qg.get("metrics"), dict):
-            if qg["metrics"].get("count", 0) > 0:
-                baselines.append(qg["metrics"])
+        if not (isinstance(qg, dict) and isinstance(qg.get("metrics"), dict)):
+            continue
+        if qg["metrics"].get("count", 0) <= 0:
+            continue
+        baselines.append(qg["metrics"])
+        same_parser = parser_version is None or run.get("parser_version") == parser_version
+        same_stock = stock_source is None or _stock_source(run) == stock_source
+        if same_parser and same_stock:
+            stock_baselines.append(qg["metrics"])
 
-    baseline_summary: Optional[Dict[str, float]] = None
+    baseline_summary: Optional[Dict[str, Optional[float]]] = None
     if baselines and len(products) >= 5:
-        recent = baselines[:5]
         baseline_summary = {
-            key: round(sum(b.get(key, 0.0) for b in recent) / len(recent), 4)
-            for key in (
-                "known_price_rate",
-                "known_availability_rate",
-                "real_image_rate",
-                "strong_identity_rate",
-            )
+            key: _recent_mean(baselines, key)
+            for key in ("known_price_rate", "real_image_rate", "strong_identity_rate")
         }
-        price_drop = (
-            baseline_summary["known_price_rate"] - metrics["known_price_rate"]
+        baseline_summary["known_availability_rate"] = (
+            _recent_mean(stock_baselines, "known_availability_rate") if stock_baselines else None
         )
-        if price_drop >= min_price_rate_drop:
+        price_base = baseline_summary["known_price_rate"] or 0.0
+        if price_base - metrics["known_price_rate"] >= min_price_rate_drop:
             reasons.append(
                 f"price_selector_drift: known price rate dropped from "
-                f"{baseline_summary['known_price_rate']:.0%} to "
-                f"{metrics['known_price_rate']:.0%}"
+                f"{price_base:.0%} to {metrics['known_price_rate']:.0%}"
             )
-        id_drop = (
-            baseline_summary["strong_identity_rate"] - metrics["strong_identity_rate"]
-        )
-        if id_drop >= min_identity_rate_drop:
+        id_base = baseline_summary["strong_identity_rate"] or 0.0
+        if id_base - metrics["strong_identity_rate"] >= min_identity_rate_drop:
             reasons.append(
                 f"identity_contract_drift: strong identity rate dropped from "
-                f"{baseline_summary['strong_identity_rate']:.0%} to "
-                f"{metrics['strong_identity_rate']:.0%}"
+                f"{id_base:.0%} to {metrics['strong_identity_rate']:.0%}"
             )
-        avail_drop = (
-            baseline_summary["known_availability_rate"]
-            - metrics["known_availability_rate"]
-        )
-        if avail_drop >= 0.35:
+        stock_base = baseline_summary["known_availability_rate"]
+        if stock_base is not None and stock_base - metrics["known_availability_rate"] >= 0.35:
             reasons.append(
                 f"availability_selector_drift: known availability dropped from "
-                f"{baseline_summary['known_availability_rate']:.0%} to "
-                f"{metrics['known_availability_rate']:.0%}"
+                f"{stock_base:.0%} to {metrics['known_availability_rate']:.0%}"
             )
     elif len(products) >= 10 and metrics["known_price_rate"] < absolute_price_collapse:
         reasons.append(

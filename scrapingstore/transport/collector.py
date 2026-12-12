@@ -10,6 +10,7 @@ from scrapingstore.config import get_settings
 from scrapingstore.sources.base import SourceAdapter, default_page_url
 from scrapingstore.sources.oxylabs import OxylabsAdapter
 from scrapingstore.sources.results import PageResult, ScrapeRunResult
+from scrapingstore.transport.rate_limit import RequestPacer, RobotsPolicy
 
 ProgressCallback = Callable[[PageResult, ScrapeRunResult], None]
 
@@ -28,20 +29,14 @@ class BaseScraper(ABC):
         max_attempts: Optional[int] = None,
         timeout: Optional[float] = None,
         on_page: Optional[ProgressCallback] = None,
+        robots: Optional[RobotsPolicy] = None,
+        pacer: Optional[RequestPacer] = None,
     ):
         settings = get_settings()
         max_att = settings.max_retries + 1 if max_attempts is None else max_attempts
         req_timeout = float(settings.default_timeout) if timeout is None else float(timeout)
-        if (
-            page_budget < 1
-            or run_timeout <= 0
-            or max_att < 1
-            or req_timeout <= 0
-            or delay < 0
-        ):
-            raise ValueError(
-                "Collection limits must be positive; delay must be non-negative"
-            )
+        if page_budget < 1 or run_timeout <= 0 or max_att < 1 or req_timeout <= 0 or delay < 0:
+            raise ValueError("Collection limits must be positive; delay must be non-negative")
         self.last_run: Optional[ScrapeRunResult] = None
         self.base_url = base_url if base_url is not None else settings.base_url
         self.delay = delay
@@ -51,6 +46,26 @@ class BaseScraper(ABC):
         self.max_attempts = max_att
         self.timeout = req_timeout
         self.on_page = on_page
+        self.robots = robots
+        # Spacing for every listing request; auto mode shares one across both transports.
+        self.pacer = pacer or RequestPacer(delay)
+        # An absolute time.monotonic() deadline shared with other work of the same run (auto
+        # mode's transports, detail pages); None means run_timeout from the start of scrape().
+        self.run_deadline: Optional[float] = None
+
+    def start_deadline(self) -> float:
+        if self.run_deadline is None:
+            return time.monotonic() + self.run_timeout
+        return self.run_deadline
+
+    def robots_block(self, url: str) -> Optional[str]:
+        """The reason robots.txt forbids fetching url, or None when it may be fetched."""
+        if self.robots is None:
+            return None
+        decision = self.robots.check(url)
+        if decision.allowed:
+            return None
+        return f"robots_disallowed: {decision.robots_url} forbids {url} ({decision.note})"
 
     def page_url(self, number: int) -> str:
         if hasattr(self.adapter, "page_url"):
@@ -85,13 +100,9 @@ class BaseScraper(ABC):
         pass
 
     @staticmethod
-    def stopping_reason(
-        run: ScrapeRunResult, seen: set[str], result: PageResult
-    ) -> Optional[str]:
+    def stopping_reason(run: ScrapeRunResult, seen: set[str], result: PageResult) -> Optional[str]:
         if result.fingerprint and result.fingerprint in seen:
-            result.errors.append(
-                "repeated_page: source repeated previously collected content"
-            )
+            result.errors.append("repeated_page: source repeated previously collected content")
             return "repeated_page"
         if result.fingerprint:
             seen.add(result.fingerprint)
@@ -111,13 +122,26 @@ class AutoScraper(BaseScraper):
     """Try lightweight HTTP first; fall back to Playwright only on layout_unrecognized."""
 
     def __init__(self, base_url: Optional[str] = None, delay: float = 1.0, **kwargs):
-        super().__init__(base_url, delay, **kwargs)
         self._active: Optional[BaseScraper] = None
+        super().__init__(base_url, delay, **kwargs)
+
+    @property
+    def last_run(self) -> Optional[ScrapeRunResult]:
+        """The run in progress or last finished: the active transport's, so a run that is
+        cancelled or fails part-way is saved with the pages it already collected."""
+        if self._active is not None and self._active.last_run is not None:
+            return self._active.last_run
+        return self._last_run
+
+    @last_run.setter
+    def last_run(self, value: Optional[ScrapeRunResult]) -> None:
+        self._last_run = value
 
     def scrape(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
         from scrapingstore.transport.browser import BrowserScraper
         from scrapingstore.transport.http import StaticScraper
 
+        deadline = self.start_deadline()
         static = StaticScraper(
             self.base_url,
             self.delay,
@@ -127,24 +151,32 @@ class AutoScraper(BaseScraper):
             max_attempts=self.max_attempts,
             timeout=self.timeout,
             on_page=self.on_page,
+            robots=self.robots,
+            pacer=self.pacer,
         )
+        static.run_deadline = deadline
         self._active = static
         try:
-            probe = static.scrape(max_pages=1 if (max_pages or 2) > 1 else max_pages)
-            needs_browser = (
-                probe.status == "failed"
-                and any(
-                    "layout_unrecognized" in err
-                    for page in probe.pages
-                    for err in page.errors
-                )
+            try:
+                probe = static.scrape(max_pages=1 if (max_pages or 2) > 1 else max_pages)
+            except BaseException:
+                # Cancelled or failed during the probe: what it collected is saved as the
+                # run, so give it the run's scope, not the probe's one page.
+                if static.last_run is not None:
+                    static.last_run.requested_pages = max_pages
+                raise
+            needs_browser = probe.status == "failed" and any(
+                "layout_unrecognized" in err for page in probe.pages for err in page.errors
             )
             if not needs_browser:
-                if max_pages == 1 or probe.stop_reason == "source_end":
+                # Only a probe that stopped at its one-page limit has more to collect; any
+                # other stop (source end, robots.txt, deadline, failure) ends the run here.
+                if max_pages == 1 or probe.stop_reason != "page_limit":
+                    probe.requested_pages = max_pages  # the run's scope, not the probe's
                     self.last_run = probe
                     return probe
-                # Static works! Collect full requested scope with static
-                full = static.scrape(max_pages=max_pages)
+                # Static works: carry on from the probe, which is page 1 of the run.
+                full = static.scrape(max_pages=max_pages, resume=probe)
                 self.last_run = full
                 return full
         finally:
@@ -159,7 +191,10 @@ class AutoScraper(BaseScraper):
             max_attempts=self.max_attempts,
             timeout=self.timeout,
             on_page=self.on_page,
+            robots=self.robots,
+            pacer=self.pacer,
         )
+        browser.run_deadline = deadline
         self._active = browser
         try:
             run = browser.scrape(max_pages=max_pages)

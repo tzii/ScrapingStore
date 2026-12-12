@@ -1,60 +1,49 @@
-"""Real Chromium collection against intercepted fixture pages."""
+"""Real Chromium collection against a local HTTP server (tests/loopback.py)."""
 
 import asyncio
-from urllib.parse import parse_qs, urlsplit
+import json
+import time
+from typing import Iterator, List
 
 import pytest
-from playwright.async_api import Browser
 
 from scraper.product_scraper_browser import BrowserScraper
+from scrapingstore.config import get_settings
+from scrapingstore.transport.rate_limit import RequestPacer, RobotsPolicy
+from tests.loopback import LoopbackSite, Reply, html, page_number, redirect, serve
 from tests.test_collection_integrity import card_html
+
+UA = "ScrapingStore/3.1 (+https://github.com/tzii/ScrapingStore)"
 
 
 @pytest.fixture
-def browser_site(request, monkeypatch):
+def site(request) -> Iterator[LoopbackSite]:
     if not request.config.getoption("--run-browser"):
         pytest.skip("Use --run-browser")
-    original = Browser.new_context
-    calls = {}
-    contexts = []
-
-    async def respond(route):
-        number = int(parse_qs(urlsplit(route.request.url).query).get("page", ["1"])[0])
-        calls[number] = calls.get(number, 0) + 1
-        if number == 2 and calls[number] == 1:
-            await route.fulfill(
-                status=503, body="Temporary error", headers={"Retry-After": "0"}
-            )
-        elif number == 3:
-            await route.fulfill(status=403, body="Access denied")
-        elif number == 5:
-            await route.fulfill(
-                body='<p data-empty="true">Empty catalog</p>', content_type="text/html"
-            )
-        else:
-            import json
-
-            content = card_html(
-                identity=str(number), price=None if number == 1 else "19,99 €"
-            )
-            html = f"<body><script>setTimeout(() => document.body.innerHTML = {json.dumps(content)}, 100)</script></body>"
-            await route.fulfill(body=html, content_type="text/html")
-
-    async def new_context(browser, **kwargs):
-        context = await original(browser, **kwargs)
-        contexts.append(context)
-        await context.route("**/*", respond)
-        return context
-
-    monkeypatch.setattr(Browser, "new_context", new_context)
-    return calls, contexts
+    yield from serve(LoopbackSite())
 
 
-def test_browser_collects_javascript_and_retains_http_failures(browser_site):
-    calls, contexts = browser_site
-    scraper = BrowserScraper(
-        "https://fixture.test/products", delay=0, max_attempts=2, timeout=5
+def rendered_later(content: str) -> str:
+    return (
+        f"<body><script>setTimeout(() => document.body.innerHTML = {json.dumps(content)}, 100)"
+        "</script></body>"
     )
+
+
+def test_browser_collects_javascript_and_retains_http_failures(site):
+    def respond(path: str, count: int) -> Reply:
+        number = page_number(path)
+        if number == 2 and count == 1:
+            return 503, {"Retry-After": "0"}, b"Temporary error"
+        if number == 3:
+            return html("Access denied", status=403)
+        if number == 5:
+            return html('<p data-empty="true">Empty catalog</p>')
+        price = None if number == 1 else "19,99 €"
+        return html(rendered_later(card_html(identity=str(number), price=price)))
+
+    site.routes["/products"] = respond
+    scraper = BrowserScraper(site.url("/products"), delay=0, max_attempts=2, timeout=5)
     run = scraper.scrape(max_pages=5)
     assert run.status == "partial"
     assert run.stop_reason == "source_end"
@@ -63,8 +52,162 @@ def test_browser_collects_javascript_and_retains_http_failures(browser_site):
     assert run.manifest()["pages_succeeded"] == 4
     assert len(run.products) == 3
     assert run.products[0].price is None
-    assert calls[2] == 2 and calls[3] == 1
-    assert contexts[0].pages == []
+    assert site.paths().count("/products?page=2") == 2
+    assert site.paths().count("/products?page=3") == 1
+    assert {a.user_agent for a in site.arrivals} == {get_settings().user_agent}
+
+
+def test_browser_changed_layout_is_failure(site):
+    site.routes["/"] = lambda path, count: html("<body>Unexpected layout</body>")
+    run = BrowserScraper(site.url("/"), delay=0, timeout=0.3).scrape(1)
+    assert run.status == "failed"
+    assert "render_timeout" in run.pages[0].errors[0]
+
+
+def test_browser_does_not_follow_a_redirect(site):
+    site.routes["/products"] = lambda path, count: redirect("/elsewhere")
+    site.routes["/elsewhere"] = lambda path, count: html(f"<body>{card_html()}</body>")
+    run = BrowserScraper(site.url("/products"), delay=0, timeout=5).scrape(1)
+    assert site.paths() == ["/products"]
+    assert run.pages[0].errors == [f"HTTP 302 redirect to {site.url('/elsewhere')} not followed"]
+    assert run.status == "failed"
+
+
+def test_browser_checks_every_request_against_robots_txt(site):
+    page = (
+        "<body><script src='/private.js'></script><script src='/moved.js'></script>"
+        f"{card_html()}</body>"
+    )
+    site.routes["/catalog"] = lambda path, count: html(page)
+    site.routes["/moved.js"] = lambda path, count: redirect("/private/target.js")
+    site.routes["/private.js"] = lambda path, count: (200, {}, b"")
+    site.routes["/private/target.js"] = lambda path, count: (200, {}, b"")
+    robots = RobotsPolicy(
+        UA, fetch=lambda url, ua, timeout: (200, "User-agent: *\nDisallow: /private")
+    )
+    run = BrowserScraper(site.url("/catalog"), delay=0, timeout=5, robots=robots).scrape(1)
+    assert run.status == "complete" and len(run.products) == 1
+    # The forbidden script is never requested; the redirect to a forbidden path is not
+    # followed (Chromium would follow it without asking the route handler again).
+    assert sorted(site.paths()) == ["/catalog", "/moved.js"]
+    assert run.configuration["robots_refused_requests"] == [
+        f"robots_disallowed: {site.base}/robots.txt forbids {site.url('/private.js')} "
+        "(robots.txt parsed)"
+    ]
+
+
+def test_browser_navigations_start_a_full_delay_apart(site):
+    def respond(path: str, count: int) -> Reply:
+        if page_number(path) == 2 and count == 1:
+            return 503, {"Retry-After": "0"}, b"busy"
+        return html(f"<body>{card_html(identity=str(page_number(path)))}</body>")
+
+    class RecordingPacer(RequestPacer):
+        def __init__(self, delay: float) -> None:
+            super().__init__(delay)
+            self.claims: List[float] = []
+
+        def _started(self) -> None:
+            self.claims.append(time.monotonic())
+            super()._started()
+
+    site.routes["/products"] = respond
+    pacer = RecordingPacer(0.3)
+    scraper = BrowserScraper(
+        site.url("/products"), delay=0.3, concurrency=3, timeout=5, pacer=pacer
+    )
+    run = scraper.scrape(max_pages=3)
+    assert len(run.products) == 3
+    assert sorted(site.paths()) == sorted(
+        ["/products", "/products?page=2", "/products?page=2", "/products?page=3"]
+    )
+    claim_gaps = [b - a for a, b in zip(pacer.claims, pacer.claims[1:], strict=False)]
+    assert len(pacer.claims) == 4 and min(claim_gaps) >= 0.3
+    assert min(site.gaps()) >= 0.3
+
+
+def test_browser_page_requests_never_overlap(site):
+    """Third review: with three pages rendering at once, a slow response held the next
+    request back by less than its own duration. The next request now waits for it."""
+    hold = 0.65
+
+    def slow(path: str, count: int) -> Reply:
+        time.sleep(hold)
+        return html(f"<body>{card_html(identity=str(page_number(path)))}</body>")
+
+    site.routes["/products"] = slow
+    run = BrowserScraper(site.url("/products"), delay=0.25, concurrency=3, timeout=5).scrape(3)
+    assert run.status == "complete" and len(run.products) == 3
+    assert len(site.arrivals) == 3
+    assert min(site.gaps()) >= hold + 0.25
+
+
+def test_waiting_for_the_request_slot_does_not_use_the_navigation_timeout(site):
+    """Third review: a 0.45 s navigation timeout ran out while a page waited 0.7 s for its turn."""
+    site.routes["/products"] = lambda path, count: html(
+        f"<body>{card_html(identity=str(page_number(path)))}</body>"
+    )
+    run = BrowserScraper(site.url("/products"), delay=0.7, concurrency=3, timeout=0.45).scrape(3)
+    assert [p.errors for p in run.pages] == [[], [], []]
+    assert run.status == "complete" and len(run.products) == 3
+    assert min(site.gaps()) >= 0.7
+
+
+def test_retry_after_holds_back_the_next_page_when_there_is_no_retry(site):
+    # Pages render concurrently and either may be requested first: the first request to
+    # arrive is the one throttled, and the other must wait out its Retry-After.
+    def respond(path: str, count: int) -> Reply:
+        if len(site.arrivals) == 1:
+            return 429, {"Retry-After": "1"}, b"slow down"
+        return html(f"<body>{card_html(identity=str(page_number(path)))}</body>")
+
+    site.routes["/products"] = respond
+    scraper = BrowserScraper(
+        site.url("/products"), delay=0, concurrency=3, max_attempts=1, timeout=5
+    )
+    run = scraper.scrape(max_pages=2)
+    assert sorted(p.http_status for p in run.pages) == [200, 429]
+    assert sorted(site.paths()) == ["/products", "/products?page=2"]
+    assert site.gaps()[0] >= 1.0
+
+
+@pytest.mark.parametrize(
+    "redirect_markup",
+    [
+        "<script>location.href = '/elsewhere'</script>",
+        "<meta http-equiv='refresh' content='0;url=/elsewhere'>",
+    ],
+)
+def test_a_page_cannot_redirect_itself(site, redirect_markup):
+    """A script or meta refresh redirect would be a page request outside the request slot:
+    it is refused and the page fails, as it does for an HTTP redirect."""
+    page = f"<body>{card_html()}{redirect_markup}</body>"
+    site.routes["/products"] = lambda path, count: html(page)
+    site.routes["/elsewhere"] = lambda path, count: html(f"<body>{card_html()}</body>")
+    run = BrowserScraper(site.url("/products"), delay=0, timeout=1).scrape(1)
+    assert site.paths() == ["/products"]
+    assert run.status == "failed"
+    assert run.pages[0].errors == [
+        f"page redirected itself to {site.url('/elsewhere')} (script or meta refresh); not followed"
+    ]
+    assert run.configuration["refused_page_navigations"] == [
+        f"{site.url('/products')} -> {site.url('/elsewhere')}"
+    ]
+
+
+def test_a_self_redirect_to_a_forbidden_page_is_reported_as_a_redirect(site):
+    """Fourth review: robots.txt refused the target first, so the page failed as a render
+    timeout and only the robots list said why."""
+    page = f"<body>{card_html()}<script>location.href = '/blocked'</script></body>"
+    site.routes["/products"] = lambda path, count: html(page)
+    robots = RobotsPolicy(
+        UA, fetch=lambda url, ua, timeout: (200, "User-agent: *\nDisallow: /blocked")
+    )
+    run = BrowserScraper(site.url("/products"), delay=0, timeout=1, robots=robots).scrape(1)
+    assert site.paths() == ["/products"]
+    assert run.pages[0].errors == [
+        f"page redirected itself to {site.url('/blocked')} (script or meta refresh); not followed"
+    ]
 
 
 def test_sync_wrapper_directs_async_callers_to_public_async_method():
@@ -73,27 +216,6 @@ def test_sync_wrapper_directs_async_callers_to_public_async_method():
             BrowserScraper("https://fixture.test").scrape(1)
 
     asyncio.run(active_loop())
-
-
-def test_browser_changed_layout_is_failure(request, monkeypatch):
-    if not request.config.getoption("--run-browser"):
-        pytest.skip("Use --run-browser")
-    original = Browser.new_context
-
-    async def new_context(browser, **kwargs):
-        context = await original(browser, **kwargs)
-        await context.route(
-            "**/*",
-            lambda route: route.fulfill(
-                body="<body>Unexpected layout</body>", content_type="text/html"
-            ),
-        )
-        return context
-
-    monkeypatch.setattr(Browser, "new_context", new_context)
-    run = BrowserScraper("https://fixture.test", delay=0, timeout=0.3).scrape(1)
-    assert run.status == "failed"
-    assert "render_timeout" in run.pages[0].errors[0]
 
 
 def test_deadline_retains_completed_pages_and_cancels_pending_work():
@@ -115,9 +237,7 @@ def test_deadline_retains_completed_pages_and_cancels_pending_work():
                     "https://fixture.test",
                     status="success",
                     products=[
-                        Product(
-                            name="Completed", price=0, source_url="https://fixture.test"
-                        )
+                        Product(name="Completed", price=0, source_url="https://fixture.test")
                     ],
                 )
             try:
@@ -152,3 +272,96 @@ def test_page_is_closed_when_async_collection_is_cancelled():
         page.close.assert_awaited_once()
 
     asyncio.run(scenario())
+
+
+# --- Fifth review: the scripts and data a page loads are paced per origin too ---
+
+
+def test_a_page_s_scripts_are_spaced_like_its_pages(site):
+    """Fifth review: with Crawl-delay 0.4 a page's two same-origin scripts arrived 0.019 s
+    after the page and 0.002 s after each other."""
+    site.routes["/products"] = lambda path, count: html(
+        "<body><script src='/a.js'></script><script src='/b.js'></script>"
+        f"{card_html(identity=str(page_number(path)))}</body>"
+    )
+    for script in ("/a.js", "/b.js"):
+        site.routes[script] = lambda path, count: (
+            200,
+            {"Content-Type": "application/javascript"},
+            b"",
+        )
+    run = BrowserScraper(site.url("/products"), delay=0.4, concurrency=3, timeout=10).scrape(2)
+    assert run.status == "complete" and len(run.products) == 2
+    assert sorted(site.paths()) == sorted(
+        ["/products", "/products?page=2"] + ["/a.js", "/b.js"] * 2
+    )
+    assert min(site.gaps()) >= 0.4 - 0.03
+
+
+def test_a_script_s_retry_after_holds_back_the_next_page(site):
+    site.routes["/products"] = lambda path, count: html(
+        f"<body><script src='/a.js'></script>{card_html(identity=str(page_number(path)))}</body>"
+    )
+    site.routes["/a.js"] = lambda path, count: (429, {"Retry-After": "1"}, b"")
+    run = BrowserScraper(site.url("/products"), delay=0, concurrency=1, timeout=10).scrape(2)
+    assert len(run.products) == 2
+    assert site.paths()[:3] == ["/products", "/a.js", "/products?page=2"]
+    assert site.gaps()[1] >= 1.0
+
+
+# --- Sixth review: requests a closed page left waiting, URLs as Chromium sends them, and
+# one origin's slow robots.txt ---
+
+
+def test_requests_a_page_leaves_waiting_are_not_sent_when_it_closes(site):
+    """Sixth review: a page that fired five fetch()es was read and closed while they waited
+    for their turn; Chromium then sent all five within 2 ms."""
+    site.routes["/products"] = lambda path, count: html(
+        "<body><script>for (let i = 0; i < 5; i++) fetch('/data?i=' + i);</script>"
+        f"{card_html(identity=str(page_number(path)))}</body>"
+    )
+    site.routes["/data"] = lambda path, count: (200, {"Content-Type": "text/plain"}, b"")
+    run = BrowserScraper(site.url("/products"), delay=0.3, concurrency=2, timeout=10).scrape(2)
+    time.sleep(0.5)  # anything sent after the run would arrive by now
+    assert run.status == "complete" and len(run.products) == 2
+    assert min(site.gaps()) >= 0.3 - 0.03, site.paths()
+
+
+def test_robots_txt_is_checked_against_the_url_chromium_sends(site):
+    """Sixth review: requests encodes "[" as %5B, Chromium does not, so a Disallow written
+    with brackets passed the check and the request was sent."""
+    forbidden = ["/assets/a?ids[]=abc", "/assets/[x]", "/assets/q?x=1&ids[0]=23"]
+    site.routes["/catalog"] = lambda path, count: html(
+        "<body>" + "".join(f"<script src='{p}'></script>" for p in forbidden) + card_html()
+    )
+    for path in ("/assets/a", "/assets/[x]", "/assets/%5Bx%5D", "/assets/q"):
+        site.routes[path] = lambda path, count: (200, {}, b"")
+    rules = "User-agent: *\n" + "".join(f"Disallow: {p}$\n" for p in forbidden)
+    robots = RobotsPolicy(UA, fetch=lambda url, ua, timeout: (200, rules))
+    run = BrowserScraper(site.url("/catalog"), delay=0, timeout=5, robots=robots).scrape(1)
+    assert run.status == "complete"
+    assert site.paths() == ["/catalog"]
+    assert len(run.configuration["robots_refused_requests"]) == 3
+
+
+def test_a_slow_robots_txt_elsewhere_does_not_starve_the_site(site):
+    """Sixth review: while another origin's robots.txt waited two seconds, the site's own
+    script waited for the same lock and the page timed out."""
+    site.routes["/products"] = lambda path, count: html(
+        "<body><script>fetch('http://127.0.0.1:9/elsewhere.js');"
+        "setTimeout(() => fetch('/a.js').then(() => document.body.innerHTML = "
+        f"{json.dumps(card_html())}), 100);</script></body>"
+    )
+    site.routes["/a.js"] = lambda path, count: (200, {"Content-Type": "text/javascript"}, b"")
+
+    def fetch(url: str, ua: str, timeout: float):
+        if url.startswith("http://127.0.0.1:9/"):
+            time.sleep(2)
+        return 200, "User-agent: *\nAllow: /"
+
+    robots = RobotsPolicy(UA, fetch=fetch)
+    robots.check(site.url("/products"))
+    run = BrowserScraper(
+        site.url("/products"), delay=0, timeout=1, robots=robots, max_attempts=1
+    ).scrape(1)
+    assert run.status == "complete" and len(run.products) == 1, run.pages[0].errors

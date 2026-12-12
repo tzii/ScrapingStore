@@ -7,7 +7,11 @@ from rich.panel import Panel
 from rich.table import Table
 
 from scrapingstore import __version__
-from scrapingstore.analytics.comparison import compare_observations, format_diff_summary
+from scrapingstore.analytics.comparison import (
+    compare_observations,
+    format_diff_summary,
+    format_money,
+)
 from scrapingstore.ledger.database import DatabaseManager
 from scrapingstore.quality.smells import detect_smells
 
@@ -71,8 +75,14 @@ def run_tui(db: DatabaseManager, *, console: Console | None = None) -> None:
             if not smells:
                 con.print("[green]No structural data smells detected.[/green]")
             for s in smells:
-                color = "red" if s.severity == "error" else ("yellow" if s.severity == "warn" else "cyan")
-                con.print(f"[{color}][{s.severity.upper()}][/{color}] [bold]{s.title}[/bold] ({s.metric}) — {s.detail}")
+                color = (
+                    "red"
+                    if s.severity == "error"
+                    else ("yellow" if s.severity == "warn" else "cyan")
+                )
+                con.print(
+                    f"[{color}][{s.severity.upper()}][/{color}] [bold]{s.title}[/bold] ({s.metric}) — {s.detail}"
+                )
             continue
         if cmd == "top":
             n = int(args[0]) if args and args[0].isdigit() else 10
@@ -90,7 +100,7 @@ def run_tui(db: DatabaseManager, *, console: Console | None = None) -> None:
                 tbl.add_row(
                     str(i),
                     p.name,
-                    f"€{p.price:.2f}" if p.price is not None else "—",
+                    format_money(p.price, p.currency),
                     p.availability,
                     p.category or "—",
                 )
@@ -110,7 +120,7 @@ def run_tui(db: DatabaseManager, *, console: Console | None = None) -> None:
             for p in hits[:20]:
                 tbl.add_row(
                     p.name,
-                    f"€{p.price:.2f}" if p.price is not None else "Unavailable",
+                    format_money(p.price, p.currency) if p.price is not None else "Unavailable",
                     p.availability,
                     p.category or "—",
                 )

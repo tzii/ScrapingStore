@@ -721,6 +721,16 @@ footer .linkbtn:hover { color: var(--ink); }
   function dateLong(iso) { return iso ? dateShort(iso) + ' ' + new Date(iso).getUTCFullYear() : 'unknown date'; }
   function timeShort(iso) { if (!iso) return ''; var d = new Date(iso); return pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()); }
   function money(v, currency) { return currency && currency !== 'EUR' ? v.toFixed(2) + ' ' + currency : '€' + v.toFixed(2); }
+  // A cell's own currency (rows seen in more than one carry it per cell), else the row's.
+  function cur(row, c) { return (c && c[5]) || row.currency || 'EUR'; }
+  // "12 in stock", "3 in stock (5 unknown)", or "stock unknown" when no product's is known.
+  function stockSummary(list, i) {
+    var inN = 0, outN = 0;
+    list.forEach(function (r) { var s = r.cells[i][1]; if (s === 'in') inN++; else if (s === 'out') outN++; });
+    var unknown = list.length - inN - outN;
+    if (!inN && !outN) return 'stock unknown';
+    return inN + ' in stock' + (unknown ? ' (' + unknown + ' unknown)' : '');
+  }
   function axisMoney(v) { return mainCurrency === 'EUR' ? '€' + v : v + ' ' + mainCurrency; }
   function round2(v) { return Math.round(v * 100) / 100; }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -767,12 +777,12 @@ footer .linkbtn:hover { color: var(--ink); }
   var latestDate = runs[L].started_at;
 
   var rows = T.rows.map(function (r, idx) {
-    var events = 0, firstPrice = null, gaps = 0;
+    var events = 0, firstPrice = null, firstCurrency = null, gaps = 0;
     r.cells.forEach(function (c) {
       if (!c) return;
       if (c[2] || c[3]) events++;
       if (c[2] === 'down_gap' || c[2] === 'up_gap') gaps++;
-      if (c[0] != null && firstPrice == null) firstPrice = c[0];
+      if (c[0] != null && firstPrice == null) { firstPrice = c[0]; firstCurrency = cur(r, c); }
     });
     var now = r.last === L ? r.cells[L] : null;
     var strong = multi && r.comparable;
@@ -792,7 +802,7 @@ footer .linkbtn:hover { color: var(--ink); }
       lastSeen: r.last_seen, idx: idx, ev: ev, gaps: gaps, latestEvent: latestEvent,
       activity: events + (strong && r.first > 0 ? 1 : 0) + (strong && r.last != null && r.last < L ? 1 : 0),
       lastPrice: lastPrice,
-      change: r.comparable && !r.mixed_currency && lastPrice != null && firstPrice != null ? round2(lastPrice - firstPrice) : null,
+      change: r.comparable && lastPrice != null && firstPrice != null && firstCurrency === cur(r, now) ? round2(lastPrice - firstPrice) : null,
       text: (r.name + ' ' + (r.category || '')).toLowerCase(),
     };
   });
@@ -835,8 +845,7 @@ footer .linkbtn:hover { color: var(--ink); }
     var lede = $('lede');
     lede.classList.toggle('has-ev', !!state.ev);
     if (!multi) {
-      var inStock = seenNow.filter(function (r) { return r.cells[L][1] === 'in'; }).length;
-      lede.textContent = seenNow.length + ' ' + plural(seenNow.length, 'product', 'products') + ', ' + inStock + ' in stock.';
+      lede.textContent = seenNow.length + ' ' + plural(seenNow.length, 'product', 'products') + ', ' + stockSummary(seenNow, L) + '.';
       return;
     }
     var parts = EVENTS.filter(function (e) { return e[1] > 0; }).map(function (e) {
@@ -851,8 +860,7 @@ footer .linkbtn:hover { color: var(--ink); }
     var prices = pricedNow.map(function (r) { return r.lastPrice; }).sort(numAsc);
     var bits = [];
     if (multi) {
-      var inStock = seenNow.filter(function (r) { return r.cells[L][1] === 'in'; }).length;
-      bits.push(seenNow.length + ' ' + plural(seenNow.length, 'product', 'products') + ' seen, ' + inStock + ' in stock.');
+      bits.push(seenNow.length + ' ' + plural(seenNow.length, 'product', 'products') + ' seen, ' + stockSummary(seenNow, L) + '.');
     }
     if (prices.length) bits.push('Median price ' + money(median(prices), mainCurrency) + '.');
     if (multi) {
@@ -1094,24 +1102,41 @@ footer .linkbtn:hover { color: var(--ink); }
     return s;
   }
 
-  // Typical price change since the first run: the chained geometric mean of same-product
-  // price ratios between each run and the previous run that had comparable prices.
-  var INDEX = (function () {
-    var out = [{ v: 0, n: null, from: null }], logs = [0], last = 0;
-    for (var i = 1; i <= L; i++) {
-      var ratios = [];
-      rows.forEach(function (r) {
-        if (!r.comparable || r.mixed) return;
-        var a = r.cells[last], b = r.cells[i];
-        if (a && b && a[0] > 0 && b[0] > 0) ratios.push(Math.log(b[0] / a[0]));
-      });
-      if (!ratios.length) { out.push(null); continue; }
-      logs[i] = logs[last] + ratios.reduce(function (s, x) { return s + x; }, 0) / ratios.length;
-      out.push({ v: (Math.exp(logs[i]) - 1) * 100, n: ratios.length, from: last });
-      last = i;
+  // Typical price change since the first run that can be compared with a later one: the
+  // chained geometric mean of same-product, same-currency price ratios between each run and
+  // the latest earlier run on the chain it shares prices with. Runs that share no prices
+  // with the chain have no point (they are not "unchanged"), and when no two runs share a
+  // price there is no index at all (INDEX_BASE is null).
+  function logRatios(a, b) {
+    var out = [];
+    rows.forEach(function (r) {
+      if (!r.comparable) return;
+      var x = r.cells[a], y = r.cells[b];
+      if (x && y && x[0] > 0 && y[0] > 0 && cur(r, x) === cur(r, y)) out.push(Math.log(y[0] / x[0]));
+    });
+    return out;
+  }
+  function chainFrom(base) {
+    var out = runs.map(function () { return null; }), logs = {};
+    out[base] = { v: 0, n: null, from: null };
+    logs[base] = 0;
+    for (var i = base + 1; i <= L; i++) {
+      for (var j = i - 1; j >= base; j--) {
+        if (!(j in logs)) continue;
+        var ratios = logRatios(j, i);
+        if (!ratios.length) continue;
+        logs[i] = logs[j] + ratios.reduce(function (s, x) { return s + x; }, 0) / ratios.length;
+        out[i] = { v: (Math.exp(logs[i]) - 1) * 100, n: ratios.length, from: j };
+        break;
+      }
     }
     return out;
-  })();
+  }
+  var INDEX_BASE = null, INDEX = runs.map(function () { return null; });
+  for (var indexBase = 0; indexBase < L && INDEX_BASE === null; indexBase++) {
+    var chain = chainFrom(indexBase);
+    if (chain.some(function (p, i) { return p && i > indexBase; })) { INDEX_BASE = indexBase; INDEX = chain; }
+  }
   var CHANGES = runs.map(function (_, i) {
     var c = { down: 0, up: 0, down_gap: 0, up_gap: 0 };
     rows.forEach(function (r) { var cell = r.cells[i]; if (cell && cell[2]) c[cell[2]]++; });
@@ -1180,10 +1205,14 @@ footer .linkbtn:hover { color: var(--ink); }
     INDEX.forEach(function (p, i) { if (p) lastI = i; });
     s += runAxis(W, H - 6);
     setPlot(svg, W, H, s, shouldAnim);
-    var v = lastI > 0 ? INDEX[lastI].v : 0;
+    if (INDEX_BASE === null) {
+      $('index-title').textContent = 'No prices to compare between runs';
+      return;
+    }
+    var v = INDEX[lastI].v, since = runLabels[INDEX_BASE];
     $('index-title').textContent = Math.abs(v) < 0.05
-      ? 'Prices unchanged since ' + runLabels[0]
-      : 'Prices ' + (v < 0 ? 'down ' : 'up ') + Math.abs(v).toFixed(1) + '% since ' + runLabels[0];
+      ? 'Prices unchanged since ' + since
+      : 'Prices ' + (v < 0 ? 'down ' : 'up ') + Math.abs(v).toFixed(1) + '% since ' + since;
   }
 
   function drawChanges(shouldAnim) {
@@ -1252,7 +1281,9 @@ footer .linkbtn:hover { color: var(--ink); }
     s += runAxis(W, H - 6);
     setPlot(svg, W, H, s, shouldAnim);
     var now = STOCK[L];
-    $('stock-title').textContent = now.inStock + ' of ' + (now.inStock + now.soldOut + now.unknown) + ' in stock on ' + runLabels[L];
+    $('stock-title').textContent = now.inStock + now.soldOut === 0
+      ? 'Stock unknown on ' + runLabels[L]
+      : now.inStock + ' of ' + (now.inStock + now.soldOut + now.unknown) + ' in stock on ' + runLabels[L] + (now.unknown ? ' (' + now.unknown + ' unknown)' : '');
     $('stock-key').innerHTML = '<span><i class="sw" style="background:var(--ink-2)"></i>In stock</span>' +
       '<span><i class="sw" style="background:var(--line)"></i>Sold out</span>' +
       (anyUnknown ? '<span><i class="sw" style="background:var(--hair)"></i>Unknown</span>' : '');
@@ -1263,10 +1294,10 @@ footer .linkbtn:hover { color: var(--ink); }
     var lines = ['<b>' + esc(runLabels[i]) + '</b>' + (r.status === 'degraded' ? ' <span class="tip-sub">&middot; only ' + readablePct(r) + '% of prices read</span>' : '')];
     if (kind === 'index') {
       var p = INDEX[i];
-      if (!i) lines.push('Starting point');
+      if (INDEX_BASE !== null && i === INDEX_BASE) lines.push('Starting point');
       else if (!p) lines.push('No prices to compare');
       else {
-        lines.push(fmtPct(p.v) + ' since ' + esc(runLabels[0]));
+        lines.push(fmtPct(p.v) + ' since ' + esc(runLabels[INDEX_BASE]));
         lines.push('<span class="tip-sub">From ' + p.n + plural(p.n, ' product', ' products') + ' priced in both ' + esc(runLabels[p.from]) + ' and ' + esc(runLabels[i]) + '</span>');
       }
     } else if (kind === 'changes') {
@@ -1540,9 +1571,9 @@ footer .linkbtn:hover { color: var(--ink); }
   function stockText(code) { return code === 'in' ? 'in stock' : code === 'out' ? 'sold out' : 'stock unknown'; }
   function cellTip(row, i) {
     var c = row.cells[i], lines = ['<b>' + esc(row.name) + '</b>'];
-    lines.push(esc(runLabels[i]) + ': ' + (c[0] == null ? 'price unreadable' : esc(money(c[0], row.currency))) + ', ' + stockText(c[1]));
+    lines.push(esc(runLabels[i]) + ': ' + (c[0] == null ? 'price unreadable' : esc(money(c[0], cur(row, c)))) + ', ' + stockText(c[1]));
     if (c[2]) {
-      var old = row.cells[c[4]][0], diff = esc(money(Math.abs(round2(c[0] - old)), row.currency));
+      var old = row.cells[c[4]][0], diff = esc(money(Math.abs(round2(c[0] - old)), cur(row, c)));
       var dir = c[2].indexOf('down') === 0 ? 'Down ' : 'Up ';
       lines.push(c[2].indexOf('_gap') === -1
         ? dir + diff + ' from ' + esc(runLabels[c[4]])
@@ -1551,7 +1582,7 @@ footer .linkbtn:hover { color: var(--ink); }
     if (c[3] === 'back') lines.push('<span class="tip-sub">Back in stock since the previous run</span>');
     if (c[3] === 'out') lines.push('<span class="tip-sub">Sold out since the previous run</span>');
     if (!row.comparable) lines.push('<span class="tip-sub">No stable product ID, so it can\'t be matched across runs</span>');
-    if (row.mixed) lines.push('<span class="tip-sub">Seen in more than one currency, so changes aren\'t compared</span>');
+    if (row.mixed) lines.push('<span class="tip-sub">Seen in more than one currency; prices are compared only within one</span>');
     return lines.join('<br>');
   }
   function runTip(r) {

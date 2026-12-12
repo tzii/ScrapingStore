@@ -7,9 +7,10 @@ import gzip
 import hashlib
 import io
 import json
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import Connection, inspect, text
 from sqlalchemy.dialects.sqlite import insert
@@ -57,6 +58,7 @@ _EXPORT_COLUMNS = (
     "last_run_id",
     "scraped_at",
     "category",
+    "categories",
     "rating",
 )
 
@@ -81,6 +83,22 @@ def _parse_iso_dt(raw: Any) -> Optional[datetime]:
     if text_val.endswith("Z"):
         text_val = text_val[:-1] + "+00:00"
     return as_utc(datetime.fromisoformat(text_val))
+
+
+class RawBlobMismatch(ValueError):
+    """Stored raw HTML whose bytes no longer have the digest it is stored under."""
+
+
+def _decompress(content_gz: Optional[bytes]) -> Optional[bytes]:
+    try:
+        return gzip.decompress(content_gz) if content_gz is not None else None
+    except (OSError, EOFError, zlib.error):
+        return None
+
+
+def _blob_matches(sha256: str, content_gz: Optional[bytes]) -> bool:
+    content = _decompress(content_gz)
+    return content is not None and hashlib.sha256(content).hexdigest() == sha256
 
 
 class DatabaseManager:
@@ -114,7 +132,7 @@ class DatabaseManager:
         if self.engine.dialect.name != "sqlite":
             return
         additions: Dict[str, List[Tuple[str, str]]] = {
-            "product": [("price_minor", "INTEGER")],
+            "product": [("price_minor", "INTEGER"), ("categories", "JSON")],
             "collectionrun": [
                 ("short_id", "VARCHAR DEFAULT ''"),
                 ("finished_at", "DATETIME"),
@@ -136,6 +154,7 @@ class DatabaseManager:
                 ("price_status", "VARCHAR DEFAULT 'missing'"),
                 ("availability", "VARCHAR DEFAULT 'Unknown'"),
                 ("category", "VARCHAR"),
+                ("categories", "JSON"),
                 ("rating", "FLOAT"),
                 ("image_url", "VARCHAR"),
                 ("product_url", "VARCHAR"),
@@ -198,15 +217,11 @@ class DatabaseManager:
     def _migrate_legacy_catalog(self) -> None:
         """Keep the original v1 table intact as product_legacy_v1; migrate atomically."""
         if self.engine.dialect.name != "sqlite":
-            raise RuntimeError(
-                "Automatic legacy migration is supported only for SQLite"
-            )
+            raise RuntimeError("Automatic legacy migration is supported only for SQLite")
         with self.engine.begin() as connection:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             if inspect(connection).has_table("product_legacy_v1"):
-                raise RuntimeError(
-                    "Legacy backup already exists; refusing to overwrite it"
-                )
+                raise RuntimeError("Legacy backup already exists; refusing to overwrite it")
             rows = connection.execute(text("SELECT * FROM product")).mappings().all()
             products = []
             for row in rows:
@@ -223,9 +238,7 @@ class DatabaseManager:
                 product = Product.model_validate(values).model_dump()
                 product["scraped_at"] = as_utc(product["scraped_at"])
                 products.append(product)
-            connection.exec_driver_sql(
-                "ALTER TABLE product RENAME TO product_legacy_v1"
-            )
+            connection.exec_driver_sql("ALTER TABLE product RENAME TO product_legacy_v1")
             SQLModel.metadata.create_all(connection)
             if products:
                 connection.execute(_table(Product).insert(), products)
@@ -247,9 +260,7 @@ class DatabaseManager:
             statement = statement.on_conflict_do_update(
                 index_elements=["source_key"],
                 set_={
-                    key: getattr(statement.excluded, key)
-                    for key in values
-                    if key != "source_key"
+                    key: getattr(statement.excluded, key) for key in values if key != "source_key"
                 },
                 where=col(Product.scraped_at) <= statement.excluded.scraped_at,
             )
@@ -290,8 +301,15 @@ class DatabaseManager:
         manifest: Dict[str, Any],
         *,
         raw_pages: Optional[Dict[int, bytes]] = None,
+        extra_blobs: Optional[Union[Mapping[str, bytes], Sequence[bytes]]] = None,
     ) -> None:
-        """Atomically archive a run, its observations, typed pages, and raw HTML blobs."""
+        """Atomically archive a run, its observations, typed pages, and raw HTML blobs.
+
+        extra_blobs holds other raw HTML the run read (product detail pages); the manifest
+        refers to them by SHA-256. Given as {detail page URL: HTML}, each page's entry must
+        name exactly that HTML. Every checksum in the manifest must agree with the others
+        and with the bytes given, or nothing is saved.
+        """
         version = manifest.get("history_version", HISTORY_VERSION)
         if type(version) is not int or version != HISTORY_VERSION:
             raise ValueError(f"Unsupported observation history version: {version!r}")
@@ -311,6 +329,7 @@ class DatabaseManager:
                     "price_status": product.price_status,
                     "availability": product.availability,
                     "category": product.category,
+                    "categories": product.categories,
                     "rating": product.rating,
                     "image_url": product.image_url,
                     "product_url": product.product_url,
@@ -335,11 +354,58 @@ class DatabaseManager:
                 page_sha_map[page_num] = sha
                 if sha not in blobs_to_store:
                     blobs_to_store[sha] = (gzip.compress(raw_html, compresslevel=6), len(raw_html))
+        detail_html: Mapping[str, bytes] = extra_blobs if isinstance(extra_blobs, Mapping) else {}
+        extra = list(detail_html.values()) if isinstance(extra_blobs, Mapping) else extra_blobs
+        for raw_html in extra or ():
+            sha = hashlib.sha256(raw_html).hexdigest()
+            if sha not in blobs_to_store:
+                blobs_to_store[sha] = (gzip.compress(raw_html, compresslevel=6), len(raw_html))
+
+        manifest_pages = {
+            int(page["page"]): page for page in archived_manifest.get("pages", []) or []
+        }
+        for page_num, sha in page_sha_map.items():
+            # The manifest is what reparse and the run history read: it must name exactly
+            # the bytes stored for the page, or the archive and the record disagree.
+            listed = manifest_pages.get(page_num)
+            if listed is None:
+                raise ValueError(f"raw HTML was given for page {page_num}, not in the manifest")
+            if listed.get("raw_blob_sha256") != sha:
+                raise ValueError(
+                    f"page {page_num}: the manifest refers to "
+                    f"{str(listed.get('raw_blob_sha256'))[:12]} but its raw HTML is {sha[:12]}"
+                )
+        detail_entries = (archived_manifest.get("detail_pages") or {}).get("pages", []) or []
+        for label, entry in [(f"page {n}", page) for n, page in manifest_pages.items()] + [
+            (f"detail page {entry.get('url')}", entry)
+            for entry in detail_entries
+            if isinstance(entry, dict)
+        ]:
+            # The checksum read and the archive reference describe the same bytes.
+            content, archived = entry.get("content_sha256"), entry.get("raw_blob_sha256")
+            if content and archived and content != archived:
+                raise ValueError(
+                    f"{label}: content_sha256 {str(content)[:12]} and raw_blob_sha256 "
+                    f"{str(archived)[:12]} differ"
+                )
+        for url, raw_html in detail_html.items():
+            sha = hashlib.sha256(raw_html).hexdigest()
+            listed_detail = [
+                e for e in detail_entries if isinstance(e, dict) and e.get("url") == url
+            ]
+            if not listed_detail:
+                raise ValueError(f"raw HTML was given for detail page {url}, not in the manifest")
+            for entry in listed_detail:
+                if entry.get("raw_blob_sha256") != sha:
+                    raise ValueError(
+                        f"detail page {url}: the manifest refers to "
+                        f"{str(entry.get('raw_blob_sha256'))[:12]} but its raw HTML is {sha[:12]}"
+                    )
 
         page_rows = []
         for page_dict in archived_manifest.get("pages", []) or []:
             page_num = int(page_dict["page"])
-            blob_sha = page_sha_map.get(page_num) or page_dict.get("raw_blob_sha256")
+            blob_sha = page_dict.get("raw_blob_sha256")
             page_rows.append(
                 {
                     "run_id": record.id,
@@ -360,9 +426,18 @@ class DatabaseManager:
                 }
             )
 
+        # Every archive reference must point at HTML that is stored now or already was.
+        referenced = {row["raw_blob_sha256"] for row in page_rows if row["raw_blob_sha256"]} | {
+            str(entry["raw_blob_sha256"])
+            for entry in detail_entries
+            if isinstance(entry, dict) and entry.get("raw_blob_sha256")
+        }
+        unstored = referenced - set(blobs_to_store)
+
         run_table = _table(CollectionRun)
         observation_table = _table(ProductObservation)
         page_table = _table(PageRecord)
+        blob_table = _table(RawPageBlob)
 
         with self.engine.begin() as connection:
             self._lock_collection_write(connection)
@@ -404,11 +479,40 @@ class DatabaseManager:
                 type(manifest["products_accepted"]) is not int
                 or manifest["products_accepted"] != len(observations)
             ):
+                raise ValueError("products_accepted must equal the number of archived observations")
+
+            # A blob already stored under a digest is reused only if its bytes still have
+            # that digest: valid gzip of other content must not stand in for this page.
+            stored: Dict[str, Optional[bytes]] = {
+                row[0]: row[1]
+                for row in connection.execute(
+                    select(blob_table.c.sha256, blob_table.c.content_gz).where(
+                        blob_table.c.sha256.in_(unstored | set(blobs_to_store))
+                    )
+                )
+            }
+            missing = sorted(unstored - set(stored))
+            if missing:
                 raise ValueError(
-                    "products_accepted must equal the number of archived observations"
+                    f"the manifest refers to {len(missing)} raw page(s) that are not archived "
+                    f"(first: {missing[0][:12]})"
+                )
+            corrupt = sorted(sha for sha in unstored if not _blob_matches(sha, stored[sha]))
+            if corrupt:
+                raise ValueError(
+                    f"the manifest refers to {len(corrupt)} archived raw page(s) whose bytes "
+                    f"no longer match their checksum (first: {corrupt[0][:12]})"
                 )
 
             for sha, (gz_bytes, raw_len) in blobs_to_store.items():
+                if sha in stored:
+                    if not _blob_matches(sha, stored[sha]):  # repair it with the real bytes
+                        connection.execute(
+                            blob_table.update()
+                            .where(blob_table.c.sha256 == sha)
+                            .values(content_gz=gz_bytes, byte_length=raw_len)
+                        )
+                    continue
                 stmt = insert(RawPageBlob).values(
                     sha256=sha,
                     content_gz=gz_bytes,
@@ -484,9 +588,7 @@ class DatabaseManager:
             if len(matches) == 1:
                 return str(matches[0])
             if len(matches) > 1:
-                raise ValueError(
-                    f"Ambiguous run prefix {ref!r}; matches {', '.join(matches[:5])}"
-                )
+                raise ValueError(f"Ambiguous run prefix {ref!r}; matches {', '.join(matches[:5])}")
             raise ValueError(f"Collection run {ref!r} was not found")
 
     def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
@@ -500,9 +602,7 @@ class DatabaseManager:
         with Session(self.engine) as session:
             records = session.exec(
                 select(CollectionRun)
-                .order_by(
-                    col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc()
-                )
+                .order_by(col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc())
                 .limit(limit)
             ).all()
             return [json.loads(record.manifest_json) for record in records]
@@ -518,9 +618,18 @@ class DatabaseManager:
             )
 
     def get_raw_blob(self, sha256: str) -> Optional[bytes]:
+        """The archived bytes stored under `sha256`, or None when none are stored. Raises
+        RawBlobMismatch when the stored bytes do not have that digest (or are not gzip)."""
         with Session(self.engine) as session:
             blob = session.get(RawPageBlob, sha256)
-            return gzip.decompress(blob.content_gz) if blob else None
+            if blob is None:
+                return None
+            content = _decompress(blob.content_gz)
+            if content is None or hashlib.sha256(content).hexdigest() != sha256:
+                raise RawBlobMismatch(
+                    f"archived raw page {sha256[:12]} does not match its checksum"
+                )
+            return content
 
     def get_run_products(self, run_id: str) -> List[Product]:
         with Session(self.engine) as session:
@@ -529,18 +638,13 @@ class DatabaseManager:
                 raise ValueError(f"Collection run {run_id!r} was not found")
             manifest = json.loads(record.manifest_json)
             if manifest.get("history_version") != HISTORY_VERSION:
-                raise ValueError(
-                    f"Collection run {run_id!r} has no supported observation history"
-                )
+                raise ValueError(f"Collection run {run_id!r} has no supported observation history")
             observations = session.exec(
                 select(ProductObservation)
                 .where(ProductObservation.run_id == run_id)
                 .order_by(col(ProductObservation.position))
             ).all()
-            return [
-                Product.model_validate(json.loads(row.snapshot_json))
-                for row in observations
-            ]
+            return [Product.model_validate(json.loads(row.snapshot_json)) for row in observations]
 
     def get_latest_run(self) -> Optional[Dict[str, Any]]:
         runs = self.list_runs(limit=1)
@@ -570,17 +674,13 @@ class DatabaseManager:
                 session.expunge(product)
             record = session.exec(
                 select(CollectionRun)
-                .order_by(
-                    col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc()
-                )
+                .order_by(col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc())
                 .limit(1)
             ).first()
             latest_run = json.loads(record.manifest_json) if record else None
             return products, latest_run
 
-    def get_multi_run_history(
-        self, limit: int = 12
-    ) -> List[Tuple[Dict[str, Any], List[Product]]]:
+    def get_multi_run_history(self, limit: int = 12) -> List[Tuple[Dict[str, Any], List[Product]]]:
         """Return chronological (oldest -> newest) archived runs with their observations."""
         manifests = self.list_runs(limit=limit)
         archived = [m for m in manifests if m.get("history_version") == HISTORY_VERSION]
@@ -619,9 +719,7 @@ class DatabaseManager:
                         "availability_reason": data.get("availability_reason"),
                         "category": data.get("category", obs.category),
                         "image_url": data.get("image_url", obs.image_url),
-                        "parser_version": data.get(
-                            "parser_version", obs.parser_version
-                        ),
+                        "parser_version": data.get("parser_version", obs.parser_version),
                         "scraped_at": data.get("scraped_at"),
                     }
                 )
@@ -630,9 +728,7 @@ class DatabaseManager:
     def blame_product(self, query: str) -> Dict[str, Any]:
         """Git-blame style provenance: find which run last changed each field of a SKU."""
         with Session(self.engine) as session:
-            product = session.exec(
-                select(Product).where(Product.source_key == query)
-            ).first()
+            product = session.exec(select(Product).where(Product.source_key == query)).first()
             if product is None:
                 product = session.exec(
                     select(Product).where(col(Product.name).ilike(f"%{query}%"))
@@ -681,9 +777,7 @@ class DatabaseManager:
             logger.warning("No data to export")
             return False
 
-        destination = (
-            Path(output_path) if output_path else get_settings().csv_powerbi_path
-        )
+        destination = Path(output_path) if output_path else get_settings().csv_powerbi_path
         buf = io.StringIO()
         writer = csv.writer(buf, lineterminator="\n")
         writer.writerow(_EXPORT_COLUMNS)
@@ -697,6 +791,8 @@ class DatabaseManager:
                     row.append("")
                 elif col_name in ("id", "price", "price_minor", "rating"):
                     row.append(str(val))
+                elif col_name == "categories":
+                    row.append(escape_csv_cell("; ".join(val)))
                 else:
                     row.append(escape_csv_cell(val))
             writer.writerow(row)

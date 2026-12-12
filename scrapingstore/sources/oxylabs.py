@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Optional, Union
+from dataclasses import dataclass
+from typing import List, Optional, Union
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 from scrapingstore import PARSER_VERSION
 from scrapingstore.ledger.models import Product
@@ -53,17 +54,31 @@ def extract_price(card: Tag) -> ParsedPrice:
     return ParsedPrice(None, None, "missing")
 
 
-def _extract_category(card: Tag, image_url: Optional[str]) -> Optional[str]:
+def _extract_categories(card: Tag, image_url: Optional[str]) -> Optional[List[str]]:
+    """Every category tag on the card, in order; the image-path genre only as a fallback."""
     if card.get("data-category"):
         raw = str(card.get("data-category")).strip()
         if raw:
-            return raw
+            return [raw]
     cat_el = card.select_one("[data-category], .category, .genre, .category-wrapper")
     if cat_el:
-        raw = str(cat_el.get("data-category") or cat_el.get_text(" ", strip=True)).strip()
+        if cat_el.get("data-category"):
+            return [str(cat_el.get("data-category")).strip()]
+        # The sandbox renders each tag as its own child element: <p class="category">
+        # <span>Action</span><span>Platformer</span></p>. Joining their text would turn
+        # three tags into one ("Action Platformer").
+        tags = [
+            child.get_text(" ", strip=True)
+            for child in cat_el.find_all(True, recursive=False)
+            if child.name not in ("style", "script") and child.get_text(strip=True)
+        ]
+        if tags:
+            return tags
+        raw = cat_el.get_text(" ", strip=True)
         if raw:
-            return raw
-    return infer_genre_from_image_url(image_url)
+            return [raw]
+    genre = infer_genre_from_image_url(image_url)
+    return [genre] if genre else None
 
 
 def _extract_rating(card: Tag) -> Optional[float]:
@@ -90,48 +105,85 @@ def _extract_rating(card: Tag) -> Optional[float]:
 
 
 def parse_card(card: Tag, listing_url: str) -> Product:
-    title = card.find("h4")
-    if title is None or not title.get_text(strip=True):
+    shown_titles = [
+        (element, text)
+        for element in card.find_all("h4")
+        if _rendered(element) and (text := _visible_text(element))
+    ]
+    if not shown_titles:
         raise ValueError("missing product title")
+    title, name = shown_titles[0]
     price = extract_price(card)
-    link = card.select_one("a.card-header[href]") or title.find_parent("a", href=True)
+    # The product is the one the shown title links to: the link around it, else the shown
+    # links inside it, else the card's shown header links. Links that disagree identify no
+    # product, so the card is rejected rather than given one of them.
+    enclosing = title.find_parent("a", href=True)
+    if enclosing is not None:
+        candidates = [enclosing]
+    else:
+        candidates = _shown_links(title.find_all("a", href=True)) or _shown_links(
+            card.select("a.card-header[href]")
+        )
+    targets = {
+        urlunsplit(urlsplit(urljoin(listing_url, str(a["href"]).strip()))._replace(fragment=""))
+        for a in candidates
+    }
+    if len(targets) > 1:
+        raise ValueError("card links to more than one product")
     product_url = None
-    source_id = card.get("data-product-id")
-    if link and link.get("href"):
-        parsed = urlsplit(urljoin(listing_url, str(link["href"])))
+    stated_id = str(card.get("data-product-id") or "").strip() or None
+    source_id = stated_id
+    if targets:
+        parsed = urlsplit(targets.pop())
         if parsed.scheme in ("https", "http"):
-            product_url = urlunsplit(
-                (parsed.scheme, parsed.netloc, parsed.path, parsed.query, "")
-            )
+            product_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, ""))
             native = re.fullmatch(r"/products/(\d+)", parsed.path)
             if native and not parsed.query:
-                source_id = source_id or native.group(1)
+                if stated_id is not None and stated_id != native.group(1):
+                    raise ValueError(
+                        f"card's data-product-id {stated_id} and its product link "
+                        f"(ID {native.group(1)}) disagree"
+                    )
+                source_id = native.group(1)
             if parsed.query:
                 source_id = None
 
-    availability_element = card.select_one(
-        "[data-availability], .availability, [itemprop='availability']"
-    )
-    if availability_element:
-        raw_availability = str(
-            availability_element.get("data-availability")
-            or availability_element.get("content")
-            or availability_element.get_text(" ", strip=True)
-        )
+    # Machine-readable values are read as given; text counts only where it is shown. Each is
+    # a signal of its own (an element's data-availability does not stand in for the text it
+    # shows), and every stock signal on the card must agree.
+    # The card's own attributes count too (only its machine-readable ones: its text is
+    # everything on the card).
+    stated: List[str] = [str(card.get("data-availability") or "").strip()]
+    if str(card.get("itemprop") or "").strip() == "availability":
+        stated.append(str(card.get("content") or "").strip())
+    for el in card.select("[data-availability], .availability, [itemprop='availability']"):
+        stated.extend(str(el.get(attr) or "").strip() for attr in ("data-availability", "content"))
+        if _rendered(el):
+            stated.append(_visible_text(el))
+    values = list(dict.fromkeys(value for value in stated if value))
+    raw_availability = "; ".join(values)
+    if values:
+        signals = {availability_signal(value) for value in values}
+        definite = {verdict for verdict, _ in signals if verdict != "Unknown"}
+        if len(definite) > 1:
+            availability, reason = "Unknown", "conflicting availability signals"
+        elif definite and all(
+            verdict != "Unknown" or why == "no explicit availability signal"
+            for verdict, why in signals
+        ):
+            availability, reason = definite.pop(), None
+        else:
+            availability, reason = availability_signal(raw_availability)
     else:
-        controls = card.select("button, a:not(.card-header)")
-        raw_availability = " ".join(
-            c.get_text(" ", strip=True)
-            for c in controls
-            if not c.has_attr("disabled") and c.get("aria-disabled") != "true"
-        )
-    availability, reason = availability_signal(raw_availability)
+        # No stock field on the card. Purchase buttons are shown whether or not the item
+        # is in stock, so they are not evidence: record Unknown rather than guess.
+        availability, reason = "Unknown", "listing card shows no availability"
     image_url = extract_image_url(card, listing_url)
-    category = _extract_category(card, image_url)
+    categories = _extract_categories(card, image_url)
     rating = _extract_rating(card)
 
     return Product(
-        name=title.get_text(" ", strip=True),
+        name=name,
         price=price.value,
         price_raw=price.raw,
         price_status=price.status,
@@ -143,7 +195,8 @@ def parse_card(card: Tag, listing_url: str) -> Product:
         source_id=str(source_id) if source_id else None,
         product_url=product_url,
         image_url=image_url,
-        category=category,
+        category=categories[0] if categories else None,
+        categories=categories,
         rating=rating,
         parser_version=PARSER_VERSION,
     )
@@ -163,9 +216,7 @@ def parse_page(content: Union[str, bytes], url: str, number: int) -> PageResult:
     if not cards:
         result.status = "empty" if empty else "failed"
         if not empty:
-            result.errors.append(
-                "layout_unrecognized: no product cards or confirmed empty state"
-            )
+            result.errors.append("layout_unrecognized: no product cards or confirmed empty state")
         return result
     for index, card in enumerate(cards):
         try:
@@ -174,18 +225,128 @@ def parse_page(content: Union[str, bytes], url: str, number: int) -> PageResult:
             result.errors.append(f"card {index + 1}: {exc}")
             result.rejected_cards += 1
     result.status = (
-        "partial"
-        if result.errors and result.products
-        else "failed" if result.errors else "success"
+        "partial" if result.errors and result.products else "failed" if result.errors else "success"
     )
-    evidence = [
-        (p.source_id, p.product_url, p.name, p.price_raw) for p in result.products
-    ]
+    evidence = [(p.source_id, p.product_url, p.name, p.price_raw) for p in result.products]
     if evidence:
         result.fingerprint = hashlib.sha256(
             json.dumps(evidence, sort_keys=True).encode()
         ).hexdigest()
     return result
+
+
+_SCHEMA_AVAILABILITY = {"instock": "In Stock", "outofstock": "Out of Stock"}
+_HIDING_STYLE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\s*(?:!\s*important)?\s*(?:;|$)",
+    re.IGNORECASE,
+)
+_NOT_RENDERED = {"template", "noscript", "script", "style", "head", "title"}
+
+
+def _hides(tag: Tag) -> bool:
+    """True when the markup hides this element (and so everything inside it).
+
+    Covers the `hidden` attribute, aria-hidden="true", inline display:none or
+    visibility:hidden, and content of <template>, <noscript>, <script> and the like.
+    Stylesheets and classes are not evaluated, so this rules out what the HTML hides, not
+    everything CSS could.
+    """
+    if tag.name in _NOT_RENDERED or tag.has_attr("hidden"):
+        return True
+    if str(tag.get("aria-hidden") or "").strip().casefold() == "true":
+        return True
+    return bool(_HIDING_STYLE.search(str(tag.get("style") or "")))
+
+
+def _shown_links(links: List[Tag]) -> List[Tag]:
+    """The links among `links` that are rendered and have a non-empty href."""
+    return [a for a in links if _rendered(a) and str(a.get("href") or "").strip()]
+
+
+def _rendered(element: Tag) -> bool:
+    """False when the markup hides the element or one of its ancestors."""
+    node: Optional[Tag] = element
+    while node is not None and node.name != "[document]":
+        if _hides(node):
+            return False
+        node = node.parent
+    return True
+
+
+def _visible_text(element: Tag) -> str:
+    """The element's text without anything a hidden descendant (or a comment) holds."""
+    parts: List[str] = []
+
+    def walk(tag: Tag) -> None:
+        for child in tag.children:
+            if isinstance(child, Tag):
+                if not _hides(child):
+                    walk(child)
+            elif type(child) is NavigableString:  # not Comment, CData, Script, Stylesheet...
+                parts.append(str(child))
+
+    walk(element)
+    return " ".join(" ".join(parts).split())
+
+
+@dataclass(frozen=True)
+class DetailAvailability:
+    """Stock read from a product's own detail page."""
+
+    availability: str
+    raw: Optional[str]
+    reason: Optional[str]
+    title: Optional[str]
+
+
+def parse_detail_availability(content: Union[str, bytes]) -> DetailAvailability:
+    """Read stock from a sandbox detail page.
+
+    The page states it twice: machine-readable in <meta property="og:availability"
+    content="InStock|OutOfStock"> and as visible text in <p class="availability">. Both
+    must be present and agree; anything else is Unknown with the reason recorded. Only text
+    the markup does not hide counts as visible, and every such availability text must agree.
+    """
+    raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
+    soup = BeautifulSoup(raw_bytes.decode("utf-8", errors="replace"), "html.parser")
+    info = soup.select_one(".product-info-wrapper")
+    titles = [
+        text
+        for el in (info.select("h2.title") if info else [])
+        if _rendered(el) and (text := _visible_text(el))
+    ]
+    title = titles[0] if titles else None
+    metas = soup.select("meta[property='og:availability']")
+    meta_raw = str(metas[0].get("content") or "").strip() if len(metas) == 1 else ""
+    shown = [
+        text
+        for el in (info.select("p.availability") if info else [])
+        if _rendered(el) and (text := _visible_text(el))
+    ]
+    visible_raw = "; ".join(dict.fromkeys(shown))
+    evidence = "; ".join(
+        part
+        for part in (
+            f"og:availability={meta_raw}" if meta_raw else "",
+            f"text={visible_raw}" if visible_raw else "",
+        )
+        if part
+    )
+    from_meta = _SCHEMA_AVAILABILITY.get(meta_raw.casefold())
+    from_text = {availability_signal(text)[0] for text in shown}
+    if from_meta is None:
+        return DetailAvailability(
+            "Unknown", evidence or None, "detail page has no og:availability", title
+        )
+    if not visible_raw:
+        return DetailAvailability(
+            "Unknown", evidence, "detail page shows no availability text to confirm it", title
+        )
+    if from_text != {from_meta}:
+        return DetailAvailability(
+            "Unknown", evidence, "detail page availability fields disagree", title
+        )
+    return DetailAvailability(from_meta, evidence, None, title)
 
 
 class OxylabsAdapter:
@@ -198,7 +359,8 @@ class OxylabsAdapter:
     def page_url(self, base_url: str, number: int) -> str:
         return default_page_url(base_url, number)
 
-    def parse_page(
-        self, content: Union[str, bytes], url: str, number: int
-    ) -> PageResult:
+    def parse_page(self, content: Union[str, bytes], url: str, number: int) -> PageResult:
         return parse_page(content, url, number)
+
+    def parse_detail_availability(self, content: Union[str, bytes]) -> DetailAvailability:
+        return parse_detail_availability(content)

@@ -65,6 +65,7 @@ Thumbs.db
 playwright/.cache/
 CODE_REVIEW.md
 *.xml
+!tests/fixtures/itch/*.xml
 *.log
 
 # Collection evidence (generated locally)

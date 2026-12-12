@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Optional
+from typing import Dict, List, Literal, Optional, Set
+from urllib.parse import urljoin
 
 from playwright.async_api import (
+    APIResponse,
     BrowserContext,
     Page,
+    Request,
+    Response,
     Route,
     async_playwright,
 )
@@ -22,20 +26,53 @@ from playwright.async_api import (
 from scrapingstore.config import get_settings
 from scrapingstore.sources.results import PageResult, ScrapeRunResult
 from scrapingstore.transport.collector import BaseScraper
-from scrapingstore.transport.rate_limit import TRANSIENT_STATUSES, HostRateLimiter, retry_delay
+from scrapingstore.transport.rate_limit import (
+    REDIRECT_STATUSES,
+    TRANSIENT_STATUSES,
+    RequestPacer,
+    RobotsPolicy,
+    as_sent,
+    retry_after_seconds,
+    retry_delay,
+)
 
 _BLOCKED_RESOURCE_TYPES = {"image", "media", "font"}
+_MAX_REFUSALS_RECORDED = 50
 
 
-async def _abort_heavy_assets(route: Route) -> None:
-    if route.request.resource_type in _BLOCKED_RESOURCE_TYPES:
-        await route.abort()
-    else:
-        await route.fallback()
+def _abort_code(message: str) -> str:
+    """The network error a failed fetch is reported to Chromium as, so retries still apply."""
+    text = message.casefold()
+    if "timeout" in text:
+        return "timedout"
+    if "econnreset" in text:
+        return "connectionreset"
+    if "econnrefused" in text:
+        return "connectionrefused"
+    if "enotfound" in text or "eai_again" in text:
+        return "namenotresolved"
+    return "failed"
 
 
 class BrowserScraper(BaseScraper):
-    """Headless Chromium collector with sliding-window concurrency and asset route blocking."""
+    """Headless Chromium collector with sliding-window concurrency and asset route blocking.
+
+    Every request the browser makes goes through one route handler: images, media and fonts
+    are dropped (unless block_assets is off), anything robots.txt forbids for its own origin
+    is refused, and the rest is fetched without following redirects. Chromium follows a
+    redirect without asking the route handler again, so a 3xx is handed back without its
+    Location: the page or resource is not loaded and a page records where it pointed.
+    Requests go one at a time per origin, however many pages render at once, each starting
+    at least `delay` (or that origin's Crawl-delay) after the previous one's response: a
+    page load holds the site's request slot from before goto() until its document has
+    arrived (that wait is not counted in the navigation timeout), and every script, style
+    or data request a page makes while rendering takes the slot of its own origin in turn
+    (that wait does count, so a page with many scripts renders slowly). A Retry-After on any
+    response holds its origin back; so does a 429 or 5xx. A page may not navigate on its own
+    (a script or meta refresh redirect): such a request is refused and recorded, like a
+    redirect. Before a page closes, every request it still has waiting for its turn is
+    aborted: Chromium would otherwise send them on its own once the page is gone.
+    """
 
     def __init__(
         self,
@@ -49,19 +86,173 @@ class BrowserScraper(BaseScraper):
         super().__init__(base_url, delay, **kwargs)
         self.concurrency = max(1, concurrency)
         self.block_assets = block_assets
+        self.refused_requests: List[str] = []
+        self.refused_redirects: Dict[str, str] = {}
+        self.refused_navigations: List[str] = []
+        # The page whose goto() is in progress may make one main-frame request: that one.
+        self._navigation_allowed: Dict[Page, int] = {}
+        self._self_redirects: Dict[Page, str] = {}
+        # Pages whose goto() holds the site's request slot until their document arrives, and
+        # the attempt it is (for the backoff after a 429/5xx).
+        self._holding_slot: Dict[Page, int] = {}
+        # One pacer per origin other than the site's (the site's is self.pacer).
+        self._origin_pacers: Dict[str, RequestPacer] = {}
+        self._deadline: Optional[float] = None
+        # Each page's requests still being handled, aborted before the page closes; and the
+        # pages closing or closed, whose new requests are aborted at once.
+        self._open_routes: Dict[Page, Set[Route]] = {}
+        self._closing: Set[Page] = set()
+
+    def _pacer_for(self, url: str) -> RequestPacer:
+        origin = RobotsPolicy._origin(as_sent(url))
+        if origin == RobotsPolicy._origin(as_sent(self.page_url(1))):
+            return self.pacer
+        pacer = self._origin_pacers.get(origin)
+        if pacer is None:
+            pacer = RequestPacer(self.delay)
+            if self.robots is not None:
+                # Its robots.txt request is spaced with the rest; a robots.txt redirect that
+                # already went there made it a pacer, which these requests then share.
+                pacer = self.robots.adopt_pacer(url, pacer, deadline=self._deadline)
+            self._origin_pacers[origin] = pacer
+        return pacer
+
+    @staticmethod
+    def _page_of(request: Request) -> Optional[Page]:
+        try:
+            return request.frame.page
+        except PlaywrightError:
+            return None  # a service worker's request has no frame
+
+    def _still_open(self, page: Optional[Page], route: Route) -> bool:
+        return page is None or route in self._open_routes.get(page, ())
+
+    @staticmethod
+    async def _abort_quietly(route: Route) -> None:
+        try:
+            await route.abort("aborted")
+        except PlaywrightError:
+            pass  # already answered
+
+    async def _settle_routes(self, page: Page) -> None:
+        """Abort the requests a page still has waiting for their turn (or in flight) before
+        it closes: Chromium would send them on its own once the page is gone, all at once."""
+        self._closing.add(page)
+        for route in list(self._open_routes.pop(page, ())):
+            await self._abort_quietly(route)
+
+    @staticmethod
+    def _hold_back(pacer: RequestPacer, response: Optional[APIResponse], attempt: int) -> None:
+        """A Retry-After on any response, or a 429/5xx or failed fetch (None), holds the
+        origin's next request back."""
+        if response is None:
+            pacer.cool_down(retry_delay(attempt, None))
+            return
+        asked = retry_after_seconds(response.headers.get("retry-after"))
+        if asked is not None:
+            pacer.cool_down(asked)
+        elif response.status in TRANSIENT_STATUSES:
+            pacer.cool_down(retry_delay(attempt, None))
+
+    def _release_page_slot(self, page: Page) -> None:
+        if self._holding_slot.pop(page, None) is not None:
+            self.pacer.release_async()
+
+    async def _route(self, route: Route) -> None:
+        request = route.request
+        page = self._page_of(request)
+        if page is not None:
+            if page in self._closing:
+                await self._abort_quietly(route)
+                return
+            self._open_routes.setdefault(page, set()).add(route)
+        try:
+            await self._handle(route, request, page)
+        except PlaywrightError:
+            pass  # the page closed while the request was in flight
+        finally:
+            if page is not None and page in self._open_routes:
+                self._open_routes[page].discard(route)
+
+    async def _handle(self, route: Route, request: Request, page: Optional[Page]) -> None:
+        if self.block_assets and request.resource_type in _BLOCKED_RESOURCE_TYPES:
+            await route.abort()
+            return
+        page_request = request.is_navigation_request() and request.frame.parent_frame is None
+        # Decided before robots.txt, so a page that redirects itself is reported as such
+        # whether or not robots.txt would also forbid where it points.
+        if page_request and self._navigation_allowed.get(request.frame.page, 0) <= 0:
+            # Not the request goto() is making (which holds the request slot): the page
+            # is navigating itself. Redirects are not followed, so neither is this.
+            self.refused_navigations.append(f"{request.frame.url} -> {request.url}")
+            self._self_redirects.setdefault(request.frame.page, request.url)
+            await route.abort("blockedbyclient")
+            return
+        pacer = self.pacer if page_request else self._pacer_for(request.url)
+        if self.robots is not None:
+            if self.robots.known(request.url):  # no request needed: no worker thread
+                refusal = self.robots_block(request.url)
+            else:
+                refusal = await asyncio.to_thread(self.robots_block, request.url)
+            if refusal:
+                self.refused_requests.append(refusal)
+                await route.abort("blockedbyclient")
+                return
+            crawl_delay = self.robots.check(request.url).crawl_delay  # cached by now
+            if crawl_delay is not None and not page_request:
+                pacer.raise_delay(crawl_delay)
+        if page_request:
+            # goto() took the site's slot for this request; it is released once the
+            # document has arrived, so the page's own scripts can then take it in turn.
+            page = request.frame.page
+            self._navigation_allowed[page] -= 1
+            try:
+                response = await self._fetch(route)
+                self._hold_back(pacer, response, self._holding_slot.get(page, 1))
+            finally:
+                self._release_page_slot(page)
+        else:
+
+            def wanted() -> bool:  # not once its page has closed (it was aborted then)
+                return self._still_open(page, route)
+
+            async with pacer.slot_async(self._deadline, wanted=wanted) as may_start:
+                if not may_start:
+                    if wanted():
+                        await route.abort("timedout")
+                    return
+                response = await self._fetch(route)
+                self._hold_back(pacer, response, 1)
+        if response is None:
+            return
+        if response.status in REDIRECT_STATUSES:
+            target = response.headers.get("location")
+            self.refused_redirects[request.url] = urljoin(request.url, target) if target else ""
+            headers = {k: v for k, v in response.headers.items() if k.casefold() != "location"}
+            await route.fulfill(response=response, headers=headers)
+            return
+        await route.fulfill(response=response)
+
+    async def _fetch(self, route: Route) -> Optional[APIResponse]:
+        """Fetch a routed request without following redirects; None once it is aborted."""
+        try:
+            return await route.fetch(max_redirects=0, timeout=self.timeout * 1000)
+        except PlaywrightError as exc:
+            await route.abort(_abort_code(str(exc)))
+            return None
 
     def scrape(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             return asyncio.run(self.scrape_async(max_pages))
-        raise RuntimeError(
-            "Use await scraper.scrape_async() inside an active event loop"
-        )
+        raise RuntimeError("Use await scraper.scrape_async() inside an active event loop")
 
     async def scrape_async(self, max_pages: Optional[int] = None) -> ScrapeRunResult:
         run = self.new_run(max_pages, "browser")
-        deadline = time.monotonic() + self.run_timeout
+        deadline = self.start_deadline()
+        self._deadline = deadline
+        self._open_routes, self._closing = {}, set()
         settings = get_settings()
         browser = None
         context = None
@@ -72,17 +263,25 @@ class BrowserScraper(BaseScraper):
                         headless=True,
                         timeout=max(
                             1,
-                            min(settings.default_timeout, self.remaining(deadline))
-                            * 1000,
+                            min(settings.default_timeout, self.remaining(deadline)) * 1000,
                         ),
                     )
                     context = await asyncio.wait_for(
                         browser.new_context(user_agent=settings.user_agent),
                         timeout=self.remaining(deadline),
                     )
-                    if self.block_assets:
-                        await context.route("**/*", _abort_heavy_assets)
+                    self.refused_requests, self.refused_redirects = [], {}
+                    self.refused_navigations = []
+                    await context.route("**/*", self._route)
                     reason = await self._collect_pages(context, run, deadline)
+                    if self.refused_requests:
+                        run.configuration["robots_refused_requests"] = sorted(
+                            set(self.refused_requests)
+                        )[:_MAX_REFUSALS_RECORDED]
+                    if self.refused_navigations:
+                        run.configuration["refused_page_navigations"] = sorted(
+                            set(self.refused_navigations)
+                        )[:_MAX_REFUSALS_RECORDED]
                     run.finish(reason)
                 finally:
                     for resource in (context, browser):
@@ -104,23 +303,29 @@ class BrowserScraper(BaseScraper):
     ) -> str:
         limit = min(run.requested_pages or self.page_budget, self.page_budget)
         semaphore = asyncio.Semaphore(self.concurrency)
-        limiter = HostRateLimiter(self.delay / max(1, self.concurrency))
         seen: set[str] = set()
 
         for start in range(1, limit + 1, self.concurrency):
             if not self.remaining(deadline):
                 return "deadline"
             numbers = list(range(start, min(start + self.concurrency, limit + 1)))
+            blocked = next(
+                (
+                    (n, reason)
+                    for n in numbers
+                    if (reason := self.robots_block(self.page_url(n))) is not None
+                ),
+                None,
+            )
+            if blocked is not None:
+                numbers = [n for n in numbers if n < blocked[0]]
+                run.errors.append(blocked[1])
+                if not numbers:
+                    return "robots_disallowed"
             completed: list[PageResult] = []
 
             async def collect(number: int, batch: list[PageResult] = completed) -> None:
-                if number > 1 and self.delay > 0:
-                    await limiter.wait_async(
-                        self.page_url(number), self.remaining(deadline)
-                    )
-                result = await self._scrape_single_page(
-                    context, number, semaphore, deadline
-                )
+                result = await self._scrape_single_page(context, number, semaphore, deadline)
                 batch.append(result)
                 run.pages.append(result)
                 if self.on_page is not None:
@@ -134,9 +339,7 @@ class BrowserScraper(BaseScraper):
             except asyncio.CancelledError:
                 finished = {page.number for page in completed}
                 run.pages.extend(
-                    PageResult(
-                        n, self.page_url(n), errors=["cancelled during collection"]
-                    )
+                    PageResult(n, self.page_url(n), errors=["cancelled during collection"])
                     for n in numbers
                     if n not in finished
                 )
@@ -150,9 +353,7 @@ class BrowserScraper(BaseScraper):
                     if n not in finished
                 )
                 run.pages.extend(
-                    page
-                    for page in completed
-                    if page.number not in {p.number for p in run.pages}
+                    page for page in completed if page.number not in {p.number for p in run.pages}
                 )
                 run.pages.sort(key=lambda p: p.number)
                 return "deadline"
@@ -164,8 +365,8 @@ class BrowserScraper(BaseScraper):
                 reason = reason or page_reason
             if reason:
                 return reason
-            if start + self.concurrency <= limit and self.delay > 0:
-                await asyncio.sleep(min(self.delay, self.remaining(deadline)))
+            if blocked is not None:
+                return "robots_disallowed"
 
         return (
             "page_limit"
@@ -191,59 +392,96 @@ class BrowserScraper(BaseScraper):
                 return result
             finally:
                 if page:
+                    self._self_redirects.pop(page, None)
                     try:
+                        await self._settle_routes(page)
                         await page.close()
                     except Exception as exc:
                         result.errors.append(f"page_cleanup_error: {exc}")
                         result.status = "partial" if result.products else "failed"
 
-    async def _navigate(
-        self, page: Page, result: PageResult, deadline: float
-    ) -> PageResult:
+    async def _navigate(self, page: Page, result: PageResult, deadline: float) -> PageResult:
         for attempt in range(1, self.max_attempts + 1):
             result.attempts = attempt
             if not self.remaining(deadline):
                 result.errors = ["run deadline exceeded"]
                 return result
-            retry_after = None
+            # Take the site's request slot before goto(), so the wait is not taken from the
+            # navigation timeout. The route handler releases it once the document has arrived
+            # (and applies any cooldown first); if no request was made, it is released here.
+            if not await self.pacer.acquire_async(deadline):
+                result.errors = ["run deadline exceeded"]
+                return result
+            self._holding_slot[page] = attempt
             started = time.perf_counter()
+            response: Optional[Response] = None
+            failure: Optional[PlaywrightError] = None
+            self._navigation_allowed[page] = 1
             try:
                 response = await page.goto(
                     result.url,
                     timeout=max(1, min(self.timeout, self.remaining(deadline)) * 1000),
                     wait_until="domcontentloaded",
                 )
-                if response is None:
-                    result.errors = ["navigation returned no HTTP response"]
-                    return result
-                result.http_status = response.status
-                result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
-                if 200 <= response.status < 300:
-                    return await self._read_rendered(page, result, deadline, started)
-                result.errors = [f"HTTP {response.status}"]
-                if response.status not in TRANSIENT_STATUSES:
-                    return result
-                retry_after = response.headers.get("retry-after")
             except PlaywrightError as exc:
-                result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
-                result.errors = [f"navigation_error: {exc}"]
-                if not self._transient_error(exc):
-                    return result
-            if attempt < self.max_attempts and not await self._pause_retry(
-                result, retry_after, deadline
-            ):
+                failure = exc
+            finally:
+                self._navigation_allowed.pop(page, None)
+                self._release_page_slot(page)
+            result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            verdict = self._judge(result, response, failure, deadline)
+            if verdict == "render":
+                rendered = await self._read_rendered(page, result, deadline, started)
+                target = self._self_redirects.get(page)
+                if target and rendered.status == "failed":
+                    # Chromium shows an error page in place of the refused navigation.
+                    rendered.errors = [
+                        f"page redirected itself to {target} (script or meta refresh); not followed"
+                    ]
+                return rendered
+            if verdict == "stop":
                 return result
         return result
 
-    async def _pause_retry(
-        self, result: PageResult, retry_after: Optional[str], deadline: float
-    ) -> bool:
+    def _judge(
+        self,
+        result: PageResult,
+        response: Optional[Response],
+        failure: Optional[PlaywrightError],
+        deadline: float,
+    ) -> Literal["render", "retry", "stop"]:
+        """Record what a navigation returned and say what happens next."""
+        retry_after: Optional[str] = None
+        if failure is not None:
+            result.errors = [f"navigation_error: {failure}"]
+            if not self._transient_error(failure):
+                return "stop"
+        elif response is None:
+            result.errors = ["navigation returned no HTTP response"]
+            return "stop"
+        else:
+            result.http_status = response.status
+            if 200 <= response.status < 300:
+                return "render"
+            if response.status in REDIRECT_STATUSES:
+                target = self.refused_redirects.get(response.url) or self.refused_redirects.get(
+                    result.url
+                )
+                where = f" to {target}" if target else ""
+                result.errors = [f"HTTP {response.status} redirect{where} not followed"]
+                return "stop"
+            result.errors = [f"HTTP {response.status}"]
+            if response.status not in TRANSIENT_STATUSES:
+                return "stop"
+            retry_after = response.headers.get("retry-after")
+        # Transient failure: hold later requests back (Retry-After, or the backoff), whether
+        # the next one is a retry of this page or another page.
         pause = retry_delay(result.attempts, retry_after)
-        if pause >= self.remaining(deadline):
+        self.pacer.cool_down(pause)
+        if result.attempts < self.max_attempts and pause >= self.remaining(deadline):
             result.errors.append("retry exceeds remaining run deadline")
-            return False
-        await asyncio.sleep(pause)
-        return True
+            return "stop"
+        return "retry"
 
     @staticmethod
     def _transient_error(error: PlaywrightError) -> bool:
@@ -272,9 +510,7 @@ class BrowserScraper(BaseScraper):
             )
         except PlaywrightTimeoutError:
             result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
-            result.errors = [
-                "render_timeout: no product cards or confirmed empty state"
-            ]
+            result.errors = ["render_timeout: no product cards or confirmed empty state"]
             return result
         content = await page.content()
         parsed = self.adapter.parse_page(content, result.url, result.number)
