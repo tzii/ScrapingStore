@@ -7,6 +7,7 @@ from scrapingstore.ledger.database import DatabaseManager
 from scrapingstore.ledger.models import Product
 from scrapingstore.report.timeline import (
     COMPARED_WITH,
+    CURRENCY,
     PRICE,
     PRICE_CHANGE,
     STOCK,
@@ -111,6 +112,29 @@ def test_mixed_currency_prices_are_not_compared():
     assert target["mixed_currency"] is True
     assert target["cells"][1][PRICE_CHANGE] == ""
     assert timeline["latest"]["rose"] == 0
+
+
+def test_prices_in_the_same_currency_are_compared_after_a_currency_change():
+    """Fifth review: USD 19.99, then EUR 18.99, then EUR 15.99. The CLI reported the drop;
+    the report showed none, and labelled the USD price in euros."""
+    runs = [
+        [product(price=19.99, currency="USD")],
+        [product(price=18.99, currency="EUR")],
+        [product(price=15.99, currency="EUR")],
+    ]
+    timeline = build_timeline(history(*runs))
+    cells = row(timeline)["cells"]
+    assert [c[CURRENCY] for c in cells] == ["USD", "EUR", "EUR"]
+    assert [c[PRICE_CHANGE] for c in cells] == ["", "", "down"]
+    assert cells[2][COMPARED_WITH] == 1
+    assert timeline["latest"]["dropped"] == 1
+    cli = compare_observations(manifest(1), manifest(2), runs[1], runs[2])
+    assert cli["summary"]["price_drops"] == timeline["latest"]["dropped"]
+
+
+def test_a_single_currency_row_does_not_repeat_it_per_cell():
+    cells = row(build_timeline(history([product(price=10)], [product(price=9)])))["cells"]
+    assert all(len(c) == CURRENCY for c in cells)
 
 
 def test_new_and_not_seen_products_count_against_the_previous_run_only():

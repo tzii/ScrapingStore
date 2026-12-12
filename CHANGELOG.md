@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - **Stock is no longer guessed from "Add to Basket".** The sandbox shows that button on every card, so 3.0 saved every listed product as In Stock: 32 of 64 were wrong on pages 1-2 (16 of 32 on page 1). Listing cards without a stock field now save `Unknown` with the reason, and button text is never read as stock. Names and stock text on a card are read only from what the markup shows (the first shown title names the product, and the link around that title identifies it), and every stock statement on a card must agree, or stock is `Unknown`: a machine-readable value such as `data-availability` counts separately from the text the same element shows. Negated and conditional phrases ("No longer in stock", "Not currently in stock", "Notify me when back in stock", "In stock soon") are never read as In Stock.
+- **The report no longer counts unknown stock as out of stock.** When no product's stock is known (as for the itch.io feed), the headline, facts and stock chart say "stock unknown" instead of "0 in stock"; when some are unknown, the count says how many.
+- **The report keeps each price's currency.** A product seen in USD and then in EUR showed its USD price in euros and no later change at all; each run's price now keeps its own currency, and prices are compared with the previous price in the same currency, as `diff` does.
 - **Categories are kept as a list.** 3.0 joined a card's tags into one string (`Action Platformer 3D`), matching 0 of 64 products. Products and observations now store every tag in `categories` (a JSON column, added to existing databases automatically); `category` is the first tag.
 
 ### Added

@@ -2,7 +2,9 @@
 
 Each row is one product (keyed by its stable source key) and each cell is one run.
 Changes are only computed for products with a stable identity (native ID or product
-URL) and a single currency. A price change measured against an earlier run because
+URL), and a price is only compared with one in the same currency: a product seen in USD
+and then in EUR has no price change between those runs, and its EUR prices are compared
+with each other. A price change measured against an earlier run because
 the previous run had no readable price for the product (or did not see it) is kept,
 but flagged as a gap change: the price moved, but the run it moved in is unknown.
 Headline counts only include changes between the last two runs, matching
@@ -24,7 +26,9 @@ STRONG_IDENTITIES = ("native", "url")
 #   [2] price_change   "down" | "up" | "down_gap" | "up_gap" | ""
 #   [3] stock_change   "back" | "out" | ""  (only against the immediately previous run)
 #   [4] compared_with  index of the run whose price was compared, or None
-PRICE, STOCK, PRICE_CHANGE, STOCK_CHANGE, COMPARED_WITH = range(5)
+#   [5] currency       the observation's currency; only in rows seen in more than one
+#                      (elsewhere the row's "currency" applies to every cell)
+PRICE, STOCK, PRICE_CHANGE, STOCK_CHANGE, COMPARED_WITH, CURRENCY = range(6)
 
 
 def _get(item: Any, name: str) -> Any:
@@ -118,17 +122,19 @@ def build_timeline(
                 row = rows[key] = {"key": key, "cells": [None] * n}
                 currencies[key] = set()
             price = _get(product, "price")
+            currency = _get(product, "currency") or "EUR"
             row["cells"][index] = [
                 float(price) if price is not None else None,
                 _stock(_get(product, "availability")),
                 "",
                 "",
                 None,
+                currency,
             ]
             row["name"] = _get(product, "name") or ""
             row["category"] = _get(product, "category")
             row["url"] = _get(product, "product_url")
-            row["currency"] = _get(product, "currency") or "EUR"
+            row["currency"] = currency  # the latest observation's
             row["identity"] = _get(product, "identity_kind") or "weak"
             if price is not None:
                 currencies[key].add(row["currency"])
@@ -166,17 +172,23 @@ def build_timeline(
         row["first"] = seen[0] if seen else None
         row["last"] = seen[-1] if seen else None
         row["mixed_currency"] = len(currencies[row["key"]]) > 1
+        if not row["mixed_currency"]:
+            for cell in cells:
+                if cell is not None:
+                    del cell[CURRENCY]  # the row's currency says it once
         comparable = row["identity"] in STRONG_IDENTITIES
         row["comparable"] = comparable
         if not comparable:
             continue
 
-        compare_prices = not row["mixed_currency"]
         last_priced: Optional[int] = None
         for i in seen:
             cell = cells[i]
             previous = cells[i - 1] if i > 0 else None
-            if compare_prices and cell[PRICE] is not None and last_priced is not None:
+            same_currency = last_priced is not None and (
+                not row["mixed_currency"] or cells[last_priced][CURRENCY] == cell[CURRENCY]
+            )
+            if cell[PRICE] is not None and last_priced is not None and same_currency:
                 old = cells[last_priced][PRICE]
                 if _cents(cell[PRICE]) != _cents(old):
                     direction = "down" if cell[PRICE] < old else "up"

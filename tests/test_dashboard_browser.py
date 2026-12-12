@@ -283,3 +283,61 @@ def test_empty_report_says_so(report_page, tmp_path):
     page.goto(render(tmp_path, ReportSnapshot.from_products([])))
     expect(page.get_by_text("No data yet.")).to_be_visible()
     expect(page.locator("#report")).to_be_hidden()
+
+
+def _history_snapshot(run_products, day0=8):
+    history = [
+        (
+            {
+                "run_id": f"run-{i}",
+                "started_at": f"2026-12-{day0 + i:02d}T07:00:00+00:00",
+                "status": "complete",
+            },
+            products,
+        )
+        for i, products in enumerate(run_products)
+    ]
+    return ReportSnapshot.from_products(
+        run_products[-1],
+        run=history[-1][0],
+        history=history,
+        generated_at=datetime(2026, 12, day0 + len(run_products), tzinfo=timezone.utc),
+    )
+
+
+def test_stock_nobody_observed_is_reported_as_unknown(report_page, tmp_path):
+    """Fifth review: a feed without stock (every value Unknown) read "36 products, 0 in
+    stock." and "0 of 36 in stock"."""
+    unknown = [item(str(i), 10 + i, "Unknown") for i in range(3)]
+    page = report_page
+    page.goto(render(tmp_path, ReportSnapshot.from_products(unknown), "one.html"))
+    expect(page.locator("#lede")).to_have_text("3 products, stock unknown.")
+    page.goto(render(tmp_path, _history_snapshot([unknown, unknown]), "two.html"))
+    expect(page.locator("#facts")).to_contain_text("3 products seen, stock unknown.")
+    expect(page.locator("#stock-title")).to_have_text("Stock unknown on 9 Dec")
+    some = [item("0", 10), item("1", 11, "Out of Stock"), item("2", 12, "Unknown")]
+    page.goto(render(tmp_path, _history_snapshot([some, some]), "some.html"))
+    expect(page.locator("#facts")).to_contain_text("3 products seen, 1 in stock (1 unknown).")
+    expect(page.locator("#stock-title")).to_have_text("1 of 3 in stock on 9 Dec (1 unknown)")
+
+
+def test_each_price_keeps_its_currency_and_same_currency_prices_are_compared(report_page, tmp_path):
+    """Fifth review: USD 19.99, EUR 18.99, EUR 15.99. The first tooltip said EUR 19.99 and
+    the headline said there were no changes, while the CLI reported a drop."""
+
+    def game(price, currency):
+        product = item("T", price)
+        product.currency = currency
+        return product
+
+    runs = [[game(19.99, "USD")], [game(18.99, "EUR")], [game(15.99, "EUR")]]
+    page = report_page
+    page.goto(render(tmp_path, _history_snapshot(runs)))
+    expect(page.locator("#lede")).to_contain_text("1 price dropped")
+    cell = page.locator("tr").filter(has_text="Product T").locator('td[data-i="0"]')
+    cell.dispatch_event("mousemove")
+    expect(page.locator("#tip")).to_contain_text("19.99 USD")
+    page.locator("tr").filter(has_text="Product T").locator('td[data-i="2"]').dispatch_event(
+        "mousemove"
+    )
+    expect(page.locator("#tip")).to_contain_text("Down €3.00 from")
