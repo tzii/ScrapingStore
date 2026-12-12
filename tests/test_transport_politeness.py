@@ -586,3 +586,85 @@ def test_a_broken_detail_body_keeps_its_retry_after(site, tmp_path, monkeypatch)
     )
     assert site.paths() == ["/products", "/products/1", "/products/2"], result.output
     assert site.gaps()[1] >= 1.0
+
+
+# --- Sixth review: a robots.txt request waits for the origin it goes to, and for the
+# browser's request in flight there ---
+
+
+def test_a_robots_redirect_to_another_origin_waits_for_that_origin(site, real_robots):
+    """Sixth review: B's robots.txt redirected to A, which had just asked for a pause; the
+    hop to A went out 0.04 s later, paced by B's clock."""
+    import time
+    from contextlib import contextmanager
+
+    site.routes["/rules"] = lambda path, count: (200, {}, b"User-agent: *\nAllow: /")
+    with contextmanager(serve)(LoopbackSite()) as other:
+        other.routes["/robots.txt"] = lambda path, count: redirect(site.url("/rules"))
+        policy = _rate_limit.RobotsPolicy("ScrapingStore/test", timeout=5)
+        a_pacer, b_pacer = RequestPacer(0.05), RequestPacer(0.05)
+        policy.pace(site.url("/products"), a_pacer)
+        policy.pace(other.url("/products"), b_pacer)
+        a_pacer.cool_down(1.0)
+        asked = time.monotonic()
+        assert policy.check(other.url("/products")).allowed
+        assert other.paths() == ["/robots.txt"] and site.paths() == ["/rules"]
+        assert site.arrivals[0].at - asked >= 1.0 - JITTER
+
+
+def test_a_robots_redirect_to_a_new_origin_gives_it_the_pacer_its_requests_share(site, real_robots):
+    import time
+    from contextlib import contextmanager
+
+    site.routes["/robots.txt"] = lambda path, count: (
+        200,
+        {"Retry-After": "1"},
+        b"User-agent: *\nAllow: /",
+    )
+    with contextmanager(serve)(LoopbackSite()) as other:
+        other.routes["/robots.txt"] = lambda path, count: redirect(site.url("/robots.txt"))
+        policy = _rate_limit.RobotsPolicy("ScrapingStore/test", timeout=5)
+        policy.pace(other.url("/products"), RequestPacer(0.05))
+        policy.check(other.url("/products"))
+        # The browser's first request to the site, which the run had not met, shares the
+        # pacer the redirect made: it waits out the Retry-After the site sent.
+        shared = policy.adopt_pacer(site.url("/products"), RequestPacer(0.05))
+        answered = time.monotonic()
+        assert shared.wait_sync()
+        assert time.monotonic() - answered >= 1.0 - 2 * JITTER
+
+
+def test_a_thread_waits_for_the_browser_s_request_in_flight():
+    """Sixth review: a robots.txt request (from a worker thread) only waited for the spacing,
+    so it could start while the browser's request to the same origin was still in flight."""
+    import asyncio
+    import time
+
+    pacer = RequestPacer(0.1)
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        assert await pacer.acquire_async()
+
+        def thread_request() -> Tuple[bool, float]:
+            claimed = pacer.wait_sync()
+            return claimed, time.monotonic()
+
+        waiting = loop.run_in_executor(None, thread_request)
+        await asyncio.sleep(0.5)  # the browser's response is still arriving
+        answered = time.monotonic()
+        pacer.release_async()
+        claimed, started = await waiting
+        assert claimed and started - answered >= 0.1 - JITTER
+        await loop.run_in_executor(None, pacer.finished)  # the thread hands the slot back
+        assert await asyncio.wait_for(pacer.acquire_async(), 1.0)
+        pacer.release_async()
+        # A thread that cannot start before the deadline gives up, and the slot is not lost.
+        assert await pacer.acquire_async()
+        deadline = time.monotonic() + 0.2
+        assert await loop.run_in_executor(None, pacer.wait_sync, deadline) is False
+        pacer.release_async()
+        assert await asyncio.wait_for(pacer.acquire_async(), 1.0)
+        pacer.release_async()
+
+    asyncio.run(main())

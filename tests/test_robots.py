@@ -69,6 +69,12 @@ def rules(text: str) -> RobotsRules:
         # Encoded reserved characters stay distinct from their unencoded form.
         ("User-agent: *\nDisallow: /a%2Fb", "/a/b", True),
         ("User-agent: *\nDisallow: /a%2fb", "/a%2Fb", False),
+        # Sixth review: "[" and "]" may not appear unencoded in a path or query, so written
+        # or encoded they are the same (requests sends %5B, Chromium sends "[").
+        ("User-agent: *\nDisallow: /assets/[x]$", "/assets/[x]", False),
+        ("User-agent: *\nDisallow: /assets/[x]$", "/assets/%5Bx%5D", False),
+        ("User-agent: *\nDisallow: /a?ids%5B%5D=1$", "/a?ids[]=1", False),
+        ("User-agent: *\nDisallow: /a?ids[0]=1$", "/a?ids%5b0%5d=1", False),
         # Non-ASCII is compared as UTF-8 percent-encoding on both sides.
         ("User-agent: *\nDisallow: /caf\u00e9", "/caf%C3%A9", False),
         # Third review: dot segments are resolved first, as the request will resolve them.
@@ -359,3 +365,37 @@ def test_the_first_page_waits_the_delay_after_the_robots_request(monkeypatch, tm
         )
     assert len(fetched) == 1 and len(started) == 1
     assert started[0] - fetched[0] >= 0.3
+
+
+# --- Sixth review: one origin's robots.txt never holds up a check against another ---
+
+
+def test_a_slow_robots_txt_does_not_hold_up_checks_against_other_origins():
+    """Sixth review: one lock spanned every origin's fetch, so while B's robots.txt waited
+    two seconds a check against A, fetched long before, waited too."""
+    import threading
+    import time as _time
+
+    b_answered = threading.Event()
+
+    def fetch(url: str, user_agent: str, timeout: float) -> Tuple[Optional[int], str]:
+        if url.startswith("https://b.test"):
+            b_answered.wait(5)
+        return 200, "User-agent: *\nDisallow: /private"
+
+    policy = RobotsPolicy(UA, fetch=fetch)
+    assert policy.check("https://a.test/x").allowed  # A's rules are cached
+    slow = threading.Thread(target=policy.check, args=("https://b.test/x",))
+    slow.start()
+    try:
+        _time.sleep(0.1)  # B's fetch is under way
+        started = _time.monotonic()
+        assert policy.known("https://a.test/y")
+        assert not policy.check("https://a.test/private").allowed
+        assert policy.check("https://c.test/x").allowed  # a third origin is fetched meanwhile
+        assert _time.monotonic() - started < 1.0
+        assert not policy.known("https://b.test/x")
+    finally:
+        b_answered.set()
+        slow.join()
+    assert policy.known("https://b.test/x")

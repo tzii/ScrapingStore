@@ -307,3 +307,61 @@ def test_a_script_s_retry_after_holds_back_the_next_page(site):
     assert len(run.products) == 2
     assert site.paths()[:3] == ["/products", "/a.js", "/products?page=2"]
     assert site.gaps()[1] >= 1.0
+
+
+# --- Sixth review: requests a closed page left waiting, URLs as Chromium sends them, and
+# one origin's slow robots.txt ---
+
+
+def test_requests_a_page_leaves_waiting_are_not_sent_when_it_closes(site):
+    """Sixth review: a page that fired five fetch()es was read and closed while they waited
+    for their turn; Chromium then sent all five within 2 ms."""
+    site.routes["/products"] = lambda path, count: html(
+        "<body><script>for (let i = 0; i < 5; i++) fetch('/data?i=' + i);</script>"
+        f"{card_html(identity=str(page_number(path)))}</body>"
+    )
+    site.routes["/data"] = lambda path, count: (200, {"Content-Type": "text/plain"}, b"")
+    run = BrowserScraper(site.url("/products"), delay=0.3, concurrency=2, timeout=10).scrape(2)
+    time.sleep(0.5)  # anything sent after the run would arrive by now
+    assert run.status == "complete" and len(run.products) == 2
+    assert min(site.gaps()) >= 0.3 - 0.03, site.paths()
+
+
+def test_robots_txt_is_checked_against_the_url_chromium_sends(site):
+    """Sixth review: requests encodes "[" as %5B, Chromium does not, so a Disallow written
+    with brackets passed the check and the request was sent."""
+    forbidden = ["/assets/a?ids[]=abc", "/assets/[x]", "/assets/q?x=1&ids[0]=23"]
+    site.routes["/catalog"] = lambda path, count: html(
+        "<body>" + "".join(f"<script src='{p}'></script>" for p in forbidden) + card_html()
+    )
+    for path in ("/assets/a", "/assets/[x]", "/assets/%5Bx%5D", "/assets/q"):
+        site.routes[path] = lambda path, count: (200, {}, b"")
+    rules = "User-agent: *\n" + "".join(f"Disallow: {p}$\n" for p in forbidden)
+    robots = RobotsPolicy(UA, fetch=lambda url, ua, timeout: (200, rules))
+    run = BrowserScraper(site.url("/catalog"), delay=0, timeout=5, robots=robots).scrape(1)
+    assert run.status == "complete"
+    assert site.paths() == ["/catalog"]
+    assert len(run.configuration["robots_refused_requests"]) == 3
+
+
+def test_a_slow_robots_txt_elsewhere_does_not_starve_the_site(site):
+    """Sixth review: while another origin's robots.txt waited two seconds, the site's own
+    script waited for the same lock and the page timed out."""
+    site.routes["/products"] = lambda path, count: html(
+        "<body><script>fetch('http://127.0.0.1:9/elsewhere.js');"
+        "setTimeout(() => fetch('/a.js').then(() => document.body.innerHTML = "
+        f"{json.dumps(card_html())}), 100);</script></body>"
+    )
+    site.routes["/a.js"] = lambda path, count: (200, {"Content-Type": "text/javascript"}, b"")
+
+    def fetch(url: str, ua: str, timeout: float):
+        if url.startswith("http://127.0.0.1:9/"):
+            time.sleep(2)
+        return 200, "User-agent: *\nAllow: /"
+
+    robots = RobotsPolicy(UA, fetch=fetch)
+    robots.check(site.url("/products"))
+    run = BrowserScraper(
+        site.url("/products"), delay=0, timeout=1, robots=robots, max_attempts=1
+    ).scrape(1)
+    assert run.status == "complete" and len(run.products) == 1, run.pages[0].errors

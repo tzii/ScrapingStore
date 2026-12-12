@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Set
 from urllib.parse import urljoin
 
 from playwright.async_api import (
     APIResponse,
     BrowserContext,
     Page,
+    Request,
     Response,
     Route,
     async_playwright,
@@ -69,7 +70,8 @@ class BrowserScraper(BaseScraper):
     (that wait does count, so a page with many scripts renders slowly). A Retry-After on any
     response holds its origin back; so does a 429 or 5xx. A page may not navigate on its own
     (a script or meta refresh redirect): such a request is refused and recorded, like a
-    redirect.
+    redirect. Before a page closes, every request it still has waiting for its turn is
+    aborted: Chromium would otherwise send them on its own once the page is gone.
     """
 
     def __init__(
@@ -96,6 +98,10 @@ class BrowserScraper(BaseScraper):
         # One pacer per origin other than the site's (the site's is self.pacer).
         self._origin_pacers: Dict[str, RequestPacer] = {}
         self._deadline: Optional[float] = None
+        # Each page's requests still being handled, aborted before the page closes; and the
+        # pages closing or closed, whose new requests are aborted at once.
+        self._open_routes: Dict[Page, Set[Route]] = {}
+        self._closing: Set[Page] = set()
 
     def _pacer_for(self, url: str) -> RequestPacer:
         origin = RobotsPolicy._origin(as_sent(url))
@@ -103,10 +109,37 @@ class BrowserScraper(BaseScraper):
             return self.pacer
         pacer = self._origin_pacers.get(origin)
         if pacer is None:
-            pacer = self._origin_pacers[origin] = RequestPacer(self.delay)
-            if self.robots is not None:  # its robots.txt request is spaced with the rest
-                self.robots.pace(url, pacer, deadline=self._deadline)
+            pacer = RequestPacer(self.delay)
+            if self.robots is not None:
+                # Its robots.txt request is spaced with the rest; a robots.txt redirect that
+                # already went there made it a pacer, which these requests then share.
+                pacer = self.robots.adopt_pacer(url, pacer, deadline=self._deadline)
+            self._origin_pacers[origin] = pacer
         return pacer
+
+    @staticmethod
+    def _page_of(request: Request) -> Optional[Page]:
+        try:
+            return request.frame.page
+        except PlaywrightError:
+            return None  # a service worker's request has no frame
+
+    def _still_open(self, page: Optional[Page], route: Route) -> bool:
+        return page is None or route in self._open_routes.get(page, ())
+
+    @staticmethod
+    async def _abort_quietly(route: Route) -> None:
+        try:
+            await route.abort("aborted")
+        except PlaywrightError:
+            pass  # already answered
+
+    async def _settle_routes(self, page: Page) -> None:
+        """Abort the requests a page still has waiting for their turn (or in flight) before
+        it closes: Chromium would send them on its own once the page is gone, all at once."""
+        self._closing.add(page)
+        for route in list(self._open_routes.pop(page, ())):
+            await self._abort_quietly(route)
 
     @staticmethod
     def _hold_back(pacer: RequestPacer, response: Optional[APIResponse], attempt: int) -> None:
@@ -127,58 +160,78 @@ class BrowserScraper(BaseScraper):
 
     async def _route(self, route: Route) -> None:
         request = route.request
+        page = self._page_of(request)
+        if page is not None:
+            if page in self._closing:
+                await self._abort_quietly(route)
+                return
+            self._open_routes.setdefault(page, set()).add(route)
         try:
-            if self.block_assets and request.resource_type in _BLOCKED_RESOURCE_TYPES:
-                await route.abort()
-                return
-            page_request = request.is_navigation_request() and request.frame.parent_frame is None
-            # Decided before robots.txt, so a page that redirects itself is reported as such
-            # whether or not robots.txt would also forbid where it points.
-            if page_request and self._navigation_allowed.get(request.frame.page, 0) <= 0:
-                # Not the request goto() is making (which holds the request slot): the page
-                # is navigating itself. Redirects are not followed, so neither is this.
-                self.refused_navigations.append(f"{request.frame.url} -> {request.url}")
-                self._self_redirects.setdefault(request.frame.page, request.url)
-                await route.abort("blockedbyclient")
-                return
-            pacer = self.pacer if page_request else self._pacer_for(request.url)
-            if self.robots is not None:
-                refusal = await asyncio.to_thread(self.robots_block, request.url)
-                if refusal:
-                    self.refused_requests.append(refusal)
-                    await route.abort("blockedbyclient")
-                    return
-                crawl_delay = self.robots.check(request.url).crawl_delay  # cached by now
-                if crawl_delay is not None and not page_request:
-                    pacer.raise_delay(crawl_delay)
-            if page_request:
-                # goto() took the site's slot for this request; it is released once the
-                # document has arrived, so the page's own scripts can then take it in turn.
-                page = request.frame.page
-                self._navigation_allowed[page] -= 1
-                try:
-                    response = await self._fetch(route)
-                    self._hold_back(pacer, response, self._holding_slot.get(page, 1))
-                finally:
-                    self._release_page_slot(page)
-            else:
-                async with pacer.slot_async(self._deadline) as may_start:
-                    if not may_start:
-                        await route.abort("timedout")
-                        return
-                    response = await self._fetch(route)
-                    self._hold_back(pacer, response, 1)
-            if response is None:
-                return
-            if response.status in REDIRECT_STATUSES:
-                target = response.headers.get("location")
-                self.refused_redirects[request.url] = urljoin(request.url, target) if target else ""
-                headers = {k: v for k, v in response.headers.items() if k.casefold() != "location"}
-                await route.fulfill(response=response, headers=headers)
-                return
-            await route.fulfill(response=response)
+            await self._handle(route, request, page)
         except PlaywrightError:
             pass  # the page closed while the request was in flight
+        finally:
+            if page is not None and page in self._open_routes:
+                self._open_routes[page].discard(route)
+
+    async def _handle(self, route: Route, request: Request, page: Optional[Page]) -> None:
+        if self.block_assets and request.resource_type in _BLOCKED_RESOURCE_TYPES:
+            await route.abort()
+            return
+        page_request = request.is_navigation_request() and request.frame.parent_frame is None
+        # Decided before robots.txt, so a page that redirects itself is reported as such
+        # whether or not robots.txt would also forbid where it points.
+        if page_request and self._navigation_allowed.get(request.frame.page, 0) <= 0:
+            # Not the request goto() is making (which holds the request slot): the page
+            # is navigating itself. Redirects are not followed, so neither is this.
+            self.refused_navigations.append(f"{request.frame.url} -> {request.url}")
+            self._self_redirects.setdefault(request.frame.page, request.url)
+            await route.abort("blockedbyclient")
+            return
+        pacer = self.pacer if page_request else self._pacer_for(request.url)
+        if self.robots is not None:
+            if self.robots.known(request.url):  # no request needed: no worker thread
+                refusal = self.robots_block(request.url)
+            else:
+                refusal = await asyncio.to_thread(self.robots_block, request.url)
+            if refusal:
+                self.refused_requests.append(refusal)
+                await route.abort("blockedbyclient")
+                return
+            crawl_delay = self.robots.check(request.url).crawl_delay  # cached by now
+            if crawl_delay is not None and not page_request:
+                pacer.raise_delay(crawl_delay)
+        if page_request:
+            # goto() took the site's slot for this request; it is released once the
+            # document has arrived, so the page's own scripts can then take it in turn.
+            page = request.frame.page
+            self._navigation_allowed[page] -= 1
+            try:
+                response = await self._fetch(route)
+                self._hold_back(pacer, response, self._holding_slot.get(page, 1))
+            finally:
+                self._release_page_slot(page)
+        else:
+
+            def wanted() -> bool:  # not once its page has closed (it was aborted then)
+                return self._still_open(page, route)
+
+            async with pacer.slot_async(self._deadline, wanted=wanted) as may_start:
+                if not may_start:
+                    if wanted():
+                        await route.abort("timedout")
+                    return
+                response = await self._fetch(route)
+                self._hold_back(pacer, response, 1)
+        if response is None:
+            return
+        if response.status in REDIRECT_STATUSES:
+            target = response.headers.get("location")
+            self.refused_redirects[request.url] = urljoin(request.url, target) if target else ""
+            headers = {k: v for k, v in response.headers.items() if k.casefold() != "location"}
+            await route.fulfill(response=response, headers=headers)
+            return
+        await route.fulfill(response=response)
 
     async def _fetch(self, route: Route) -> Optional[APIResponse]:
         """Fetch a routed request without following redirects; None once it is aborted."""
@@ -199,6 +252,7 @@ class BrowserScraper(BaseScraper):
         run = self.new_run(max_pages, "browser")
         deadline = self.start_deadline()
         self._deadline = deadline
+        self._open_routes, self._closing = {}, set()
         settings = get_settings()
         browser = None
         context = None
@@ -340,6 +394,7 @@ class BrowserScraper(BaseScraper):
                 if page:
                     self._self_redirects.pop(page, None)
                     try:
+                        await self._settle_routes(page)
                         await page.close()
                     except Exception as exc:
                         result.errors.append(f"page_cleanup_error: {exc}")

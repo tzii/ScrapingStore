@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import re
 import string
 import threading
@@ -98,7 +99,10 @@ def _fetch_robots_txt(
 
 
 _UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
-_RESERVED = frozenset(":/?#[]@!&'()+,;=")  # RFC 3986 reserved, less the robots specials * $
+# RFC 3986 reserved, less the robots specials * $ and less "[" and "]": those are allowed only
+# in an IP-literal host, so in a path or query they are always %5B and %5D, however written
+# (requests encodes them, Chromium sends them as they are; both mean the same resource).
+_RESERVED = frozenset(":/?#@!&'()+,;=")
 _PERCENT = re.compile(r"%([0-9A-Fa-f]{2})")
 
 
@@ -107,8 +111,9 @@ def _canonical(text: str) -> str:
 
     A percent-encoded unreserved character is decoded (%70 and p are the same); any other
     percent-encoding is kept, in upper case. Reserved characters stay as written, and
-    everything else (non-ASCII, spaces) is percent-encoded as UTF-8. A "*" or "$" here is a
-    literal, so it is encoded: a pattern says %2A or %24 to match one (RFC 9309 2.2.3).
+    everything else (non-ASCII, spaces, and "[" and "]", which a path or query may not
+    hold unencoded) is percent-encoded as UTF-8. A "*" or "$" here is a literal, so it is
+    encoded: a pattern says %2A or %24 to match one (RFC 9309 2.2.3).
     """
     out: List[str] = []
     index = 0
@@ -261,7 +266,10 @@ class RobotsPolicy:
     Status handling follows RFC 9309 2.3.1: a 4xx (including 401/403) means no rules; a
     5xx, a 429, a network failure or more than five redirects means the site may not be
     crawled at all, so collection stops. Redirects are followed hop by hop, each spaced like
-    any other request when the origin has a pacer (pace()).
+    any other request to the origin it goes to, when the run paces robots.txt (pace()): a
+    hop to another origin waits for that origin's spacing and cooldown, not the first one's.
+    Each origin's robots.txt is fetched once, under its own lock: one origin's slow fetch or
+    long wait never holds up a check against another origin, nor one already fetched.
     """
 
     def __init__(
@@ -275,8 +283,10 @@ class RobotsPolicy:
         self.timeout = timeout
         self._fetch = fetch
         self._origins: Dict[str, Tuple[Optional[RobotsRules], str, str]] = {}
-        # The browser checks subresources from worker threads; one fetch per origin.
+        # The browser checks subresources from worker threads: one fetch per origin, each
+        # under its own lock (self._lock only guards the dictionaries, never any I/O).
         self._lock = threading.Lock()
+        self._origin_locks: Dict[str, threading.Lock] = {}
         # Origins whose robots.txt requests share a run's spacing and deadline (see pace()).
         self._pacers: Dict[str, Tuple["RequestPacer", Optional[float]]] = {}
 
@@ -292,10 +302,45 @@ class RobotsPolicy:
         (a time.monotonic() value), which also bounds its timeout."""
         self._pacers[self._origin(as_sent(url))] = (pacer, deadline)
 
+    def adopt_pacer(
+        self, url: str, pacer: "RequestPacer", *, deadline: Optional[float] = None
+    ) -> "RequestPacer":
+        """The pacer url's origin already has (one a robots.txt redirect to it made), or else
+        `pacer`, registered as pace() would (with this deadline): every request to an origin
+        shares one pacer."""
+        origin = self._origin(as_sent(url))
+        with self._lock:
+            entry = self._pacers.get(origin)
+            chosen = entry[0] if entry is not None else pacer
+            self._pacers[origin] = (chosen, deadline)
+            return chosen
+
+    def known(self, url: str) -> bool:
+        """Whether url's origin's robots.txt is already fetched, so check() makes no request."""
+        return self._origin(as_sent(url)) in self._origins
+
     def _rules_for(self, url: str) -> Tuple[Optional[RobotsRules], str, str]:
         origin = self._origin(url)
+        cached = self._origins.get(origin)
+        if cached is not None:
+            return cached
         with self._lock:
+            origin_lock = self._origin_locks.setdefault(origin, threading.Lock())
+        with origin_lock:
             return self._origins.get(origin) or self._fetch_rules(origin)
+
+    def _hop_pacer(
+        self, url: str, first: Optional[Tuple["RequestPacer", Optional[float]]]
+    ) -> Tuple[Optional["RequestPacer"], Optional[float]]:
+        """The pacer and deadline for one robots.txt request: its own origin's. An origin the
+        run has not met yet gets a pacer of its own (with the first one's delay and deadline),
+        which the run's later requests to it share (adopt_pacer())."""
+        origin = self._origin(url)
+        with self._lock:
+            entry = self._pacers.get(origin)
+            if entry is None and first is not None:
+                entry = self._pacers[origin] = (RequestPacer(first[0].delay), first[1])
+        return entry if entry is not None else (None, None)
 
     def _fetch_rules(self, origin: str) -> Tuple[Optional[RobotsRules], str, str]:
         if origin not in self._origins:
@@ -318,11 +363,13 @@ class RobotsPolicy:
 
     def _fetch_following_redirects(self, robots_url: str) -> Tuple[Optional[int], str, str]:
         """Fetch robots.txt, following redirects one hop at a time; each hop is a request of
-        its own, spaced by the origin's pacer when it has one. Returns (status, body, URL)."""
+        its own, spaced by the pacer of the origin it goes to when the run paces robots.txt.
+        Returns (status, body, URL)."""
         fetch = self._fetch or _fetch_robots_txt
-        pacer, deadline = self._pacers.get(self._origin(robots_url), (None, None))
+        first = self._pacers.get(self._origin(robots_url))
         url = robots_url
         for _hop in range(ROBOTS_MAX_REDIRECTS + 1):
+            pacer, deadline = self._hop_pacer(url, first)
             timeout = self.timeout
             if pacer is not None:
                 if not pacer.wait_sync(deadline):
@@ -347,6 +394,9 @@ class RobotsPolicy:
         return None, f"more than {ROBOTS_MAX_REDIRECTS} redirects", url
 
     def check(self, url: str) -> RobotsDecision:
+        """Whether url may be fetched, judged as requests would send it. The browser's URLs
+        (Chromium's own form) compare the same way: the two differ only in what _canonical
+        treats as equal ("[" and %5B, "|" and %7C) and in dot segments, which both resolve."""
         url = as_sent(url)
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.netloc:
@@ -374,7 +424,10 @@ class RequestPacer:
     finished arriving (`finished`), so neither a late wake-up nor a slow connection setup
     shortens the gap the site sees. No request starts at or after the deadline.
     `wait_sync` is for a caller that sends one request at a time; `slot_async` also keeps
-    concurrent callers to one request in flight.
+    concurrent callers to one request in flight. While an event loop is taking slots (the
+    browser), `wait_sync` from another thread (a robots.txt request) takes the same slot, so
+    it never starts while one of the loop's requests is still in flight; `finished` then
+    hands the slot back.
     """
 
     def __init__(self, delay: float, *, last_start: Optional[float] = None) -> None:
@@ -386,6 +439,8 @@ class RequestPacer:
         self._sync_lock = threading.Lock()
         self._async_lock: Optional[asyncio.Lock] = None
         self._async_loop: Optional[asyncio.AbstractEventLoop] = None
+        # A thread holds the loop's slot (wait_sync while the loop runs) until finished().
+        self._thread_holds_slot = False
 
     def cool_down(self, seconds: float) -> None:
         """Hold every later request back for at least `seconds` from now."""
@@ -393,10 +448,21 @@ class RequestPacer:
             self.next_start = max(self.next_start, time.monotonic() + max(0.0, seconds))
 
     def finished(self) -> None:
-        """Record that a request's response is complete: the next one waits `delay` from now."""
+        """Record that a request's response is complete: the next one waits `delay` from now.
+        A thread that took the loop's slot (wait_sync) hands it back here."""
         with self._lock:
             self._last_end = time.monotonic()
             self.next_start = max(self.next_start, self._last_end + self.delay)
+            handing_back, self._thread_holds_slot = self._thread_holds_slot, False
+        if handing_back and self._async_loop is not None:
+            try:
+                self._async_loop.call_soon_threadsafe(self._release_lock)
+            except RuntimeError:
+                pass  # the loop has closed, and its lock with it
+
+    def _release_lock(self) -> None:
+        if self._async_lock is not None and self._async_lock.locked():
+            self._async_lock.release()
 
     def raise_delay(self, delay: float) -> None:
         """Use a longer delay from now on, counted from the last request too (Crawl-delay)."""
@@ -422,6 +488,11 @@ class RequestPacer:
 
     def wait_sync(self, deadline: Optional[float] = None) -> bool:
         """Block until a request may start, and claim the slot; False if the deadline wins."""
+        loop = self._async_loop
+        if loop is not None and loop.is_running() and not _running_on(loop):
+            claimed = self._wait_on_loop(loop, deadline)
+            if claimed is not None:
+                return claimed
         with self._sync_lock:
             while True:
                 wait = self._wait_needed(deadline)
@@ -432,17 +503,54 @@ class RequestPacer:
                     return True
                 time.sleep(wait)
 
+    def _wait_on_loop(
+        self, loop: asyncio.AbstractEventLoop, deadline: Optional[float]
+    ) -> Optional[bool]:
+        """Take the loop's request slot from another thread: True once taken (finished()
+        hands it back), False if the deadline wins, None if the loop has gone."""
+        settle = threading.Lock()
+        state = {"abandoned": False, "claimed": False}
+
+        async def claim() -> bool:
+            taken = await self.acquire_async(deadline)
+            with settle:
+                if taken and state["abandoned"]:  # the thread gave up waiting: hand it back
+                    self._release_lock()
+                    return False
+                state["claimed"] = taken
+                if taken:
+                    self._thread_holds_slot = True
+            return taken
+
+        try:
+            future = asyncio.run_coroutine_threadsafe(claim(), loop)
+        except RuntimeError:
+            return None
+        timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+        try:
+            return future.result(timeout)
+        except concurrent.futures.TimeoutError:
+            with settle:
+                if not state["claimed"]:
+                    state["abandoned"] = True
+                    return False
+            return True
+        except concurrent.futures.CancelledError:
+            return None if loop.is_closed() else False
+
     @asynccontextmanager
-    async def slot_async(self, deadline: Optional[float] = None) -> AsyncIterator[bool]:
+    async def slot_async(
+        self, deadline: Optional[float] = None, *, wanted: Optional[Callable[[], bool]] = None
+    ) -> AsyncIterator[bool]:
         """Hold the site's single request slot for the length of one request.
 
         Waits for any other holder, then for the spacing, and yields True once the request
-        may start (False when it could only start at or after the deadline). On exit the
-        delay is counted from then, so with the slot held until the response has arrived the
-        next request starts `delay` after it, never while it is still in flight. Holders are
-        served in arrival order.
+        may start (False when it could only start at or after the deadline, or when
+        `wanted()` says it is no longer needed). On exit the delay is counted from then, so
+        with the slot held until the response has arrived the next request starts `delay`
+        after it, never while it is still in flight. Holders are served in arrival order.
         """
-        if not await self.acquire_async(deadline):
+        if not await self.acquire_async(deadline, wanted=wanted):
             yield False
             return
         try:
@@ -450,10 +558,13 @@ class RequestPacer:
         finally:
             self.release_async()
 
-    async def acquire_async(self, deadline: Optional[float] = None) -> bool:
+    async def acquire_async(
+        self, deadline: Optional[float] = None, *, wanted: Optional[Callable[[], bool]] = None
+    ) -> bool:
         """Take the request slot as slot_async does, without a block around it: True once the
         request may start (the caller then must call release_async() exactly once, when the
-        response has arrived), False when it could only start at or after the deadline."""
+        response has arrived), False when it could only start at or after the deadline, or
+        when `wanted()` turns false before then (the slot is passed on unused)."""
         loop = asyncio.get_running_loop()
         if self._async_lock is None or self._async_loop is not loop:
             self._async_lock, self._async_loop = asyncio.Lock(), loop
@@ -463,6 +574,9 @@ class RequestPacer:
         await lock.acquire()
         try:
             while True:
+                if wanted is not None and not wanted():
+                    lock.release()
+                    return False
                 wait = self._wait_needed(deadline)
                 if wait is None:
                     lock.release()
@@ -480,6 +594,13 @@ class RequestPacer:
         self.finished()
         if self._async_lock is not None and self._async_lock.locked():
             self._async_lock.release()
+
+
+def _running_on(loop: asyncio.AbstractEventLoop) -> bool:
+    try:
+        return asyncio.get_running_loop() is loop
+    except RuntimeError:
+        return False
 
 
 class HostRateLimiter:
