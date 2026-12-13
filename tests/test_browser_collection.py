@@ -351,6 +351,41 @@ def test_a_page_that_keeps_making_requests_sends_none_of_them_as_it_closes(site,
     assert site.paths() == ["/products"]
 
 
+_POPUP_SCRIPT = (
+    "let p = open('about:blank'); p.document.write('<scr' + 'ipt>let i = 0; "
+    "setInterval(() => fetch(\"/blocked?i=\" + i++), 2);</scr' + 'ipt>');"
+)
+_WORKER_SCRIPT = (
+    "new Worker(URL.createObjectURL(new Blob(['let i = 0; setInterval(() => "
+    "fetch(\"{url}?i=\" + i++), 2);'], {{type: 'text/javascript'}})));"
+)
+
+
+@pytest.mark.parametrize("opens", ["popup", "worker", "popup with window.open allowed"])
+def test_requests_the_route_handler_never_sees_are_not_sent(site, opens, monkeypatch):
+    """Eighth review: a page opened an about:blank popup and wrote into it a timer fetching
+    /blocked (robots.txt Disallow) every 2 ms. Playwright never routed the popup's requests,
+    so they went out unchecked, in bursts of 11 and 17. A worker's requests can escape the
+    same way. window.open() now opens nothing, and Chromium has no network of its own: the
+    third case allows popups again and relies on that alone."""
+    from scrapingstore.transport import browser as browser_module
+
+    if opens == "popup with window.open allowed":
+        monkeypatch.setattr(browser_module, "_NO_POPUPS", "void 0;")
+    script = _WORKER_SCRIPT.format(url=site.url("/blocked")) if opens == "worker" else _POPUP_SCRIPT
+    site.routes["/products"] = lambda _, count: html(
+        f"<body><script>{script}</script>{card_html()}</body>"
+    )
+    site.routes["/blocked"] = lambda _, count: (200, {"Content-Type": "text/plain"}, b"")
+    robots = RobotsPolicy(
+        UA, fetch=lambda url, ua, timeout: (200, "User-agent: *\nDisallow: /blocked")
+    )
+    run = BrowserScraper(site.url("/products"), delay=0.1, timeout=10, robots=robots).scrape(1)
+    time.sleep(0.5)  # anything sent as the pages closed would arrive by now
+    assert run.status == "complete" and len(run.products) == 1
+    assert site.paths() == ["/products"]
+
+
 def test_robots_txt_is_checked_against_the_url_chromium_sends(site):
     """Sixth review: requests encodes "[" as %5B, Chromium does not, so a Disallow written
     with brackets passed the check and the request was sent."""

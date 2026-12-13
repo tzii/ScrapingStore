@@ -42,6 +42,27 @@ _MAX_REFUSALS_RECORDED = 50
 # most _SETTLE_LIMIT for that (and as long again for its document to unload).
 _QUIET = 0.1
 _SETTLE_LIMIT = 2.0
+# Chromium itself is given no way out: every request it would send goes to a proxy that
+# cannot be resolved, so it fails. Each request the run allows is fetched by Playwright's own
+# client (route.fetch), so nothing the run needs is lost, and a request that escapes the
+# route handler (a popup's, a worker's, one Chromium releases as a page closes) is never
+# sent: robots.txt and the pacing cannot be bypassed that way.
+_NO_NETWORK_ARGS = [
+    "--proxy-server=http://no-network.invalid:9",
+    "--proxy-bypass-list=<-loopback>",  # loopback addresses too
+    "--host-resolver-rules=MAP * ~NOTFOUND",  # resolve nothing, the proxy included
+]
+# Run in every frame before its own scripts: window.open() opens nothing. A popup the page
+# writes a script into (open("about:blank") then document.write) makes requests Playwright
+# never routes, so neither robots.txt nor the pacing would apply to them.
+_NO_POPUPS = """(() => {
+  const refuse = function () { return null; };
+  try {
+    Object.defineProperty(window, "open", { value: refuse, writable: false, configurable: false });
+  } catch (error) {
+    window.open = refuse;
+  }
+})();"""
 
 
 def _abort_code(message: str) -> str:
@@ -78,6 +99,9 @@ class BrowserScraper(BaseScraper):
     stop) and every request it still has, or makes while unloading, is aborted: once
     close() is called Playwright stops handing requests to the route handler, and Chromium
     sends a request still held for interception on its own when the page goes away.
+    window.open() opens nothing: a popup's own requests are not routed (see _NO_POPUPS).
+    Chromium has no network of its own (_NO_NETWORK_ARGS): what it may load, the route
+    handler fetches for it, and anything that escapes the handler fails.
     """
 
     def __init__(
@@ -298,6 +322,7 @@ class BrowserScraper(BaseScraper):
                 try:
                     browser = await playwright.chromium.launch(
                         headless=True,
+                        args=_NO_NETWORK_ARGS,
                         timeout=max(
                             1,
                             min(settings.default_timeout, self.remaining(deadline)) * 1000,
@@ -309,6 +334,7 @@ class BrowserScraper(BaseScraper):
                     )
                     self.refused_requests, self.refused_redirects = [], {}
                     self.refused_navigations = []
+                    await context.add_init_script(_NO_POPUPS)
                     await context.route("**/*", self._route)
                     reason = await self._collect_pages(context, run, deadline)
                     if self.refused_requests:
