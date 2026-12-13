@@ -37,6 +37,8 @@ NO_STOCK_REASON = "digital product; the feed has no stock field"
 _BRACKET_TOKEN = re.compile(r"\[([^\[\]]*)\]")
 PLATFORM_TOKENS = frozenset({"Windows", "macOS", "Linux", "Android", "iOS"})
 _DISCOUNT_TOKEN = re.compile(r"^\d{1,3}% Off$", re.IGNORECASE)
+# The channel title names the page after the first: "Top selling games - Page 2 - itch.io".
+_PAGE_MARKER = re.compile(r"\s-\sPage\s+(\d+)\s+-\s", re.IGNORECASE)
 
 
 def _text(item: ET.Element, tag: str) -> Optional[str]:
@@ -110,13 +112,33 @@ def feed_price(price_raw: Optional[str], currency: str) -> ParsedPrice:
     return dataclasses.replace(parsed, raw=price_raw)
 
 
+def _is_web_url(text: str) -> bool:
+    parts = urlsplit(text)
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def game_url(item: ET.Element) -> str:
+    """The game's page: the item's <link>, or its <guid> when that is a permalink. A guid
+    marked isPermaLink="false" (or not a web address) is an opaque id, not a page. A guid and
+    link naming different pages, or neither naming one, make the item unusable."""
+    link = _text(item, "link")
+    guid_element = item.find("guid")
+    guid = _text(item, "guid")
+    if guid_element is not None and (guid_element.get("isPermaLink") or "").lower() == "false":
+        guid = None
+    urls = list(dict.fromkeys(u for u in (link, guid) if u and _is_web_url(u)))
+    if not urls:
+        raise ValueError("no game page: neither guid nor link is a web address")
+    if len(urls) > 1:
+        raise ValueError(f"guid {guid} and link {link} name different pages")
+    return urls[0]
+
+
 def parse_feed_item(item: ET.Element, feed_url: str) -> Product:
-    guid = _text(item, "guid") or _text(item, "link")
     name = _text(item, "plainTitle")
     if not name:
         raise ValueError("missing plainTitle")
-    if not guid:
-        raise ValueError("missing guid and link")
+    guid = game_url(item)
     price_raw = _text(item, "price")
     parsed = feed_price(price_raw, _text(item, "currency") or "")
     categories = feed_categories(item, name, price_raw)
@@ -207,6 +229,13 @@ def parse_feed(content: Union[str, bytes], url: str, number: int) -> PageResult:
     if not items:
         result.status = "empty"
         result.source_end = True
+        return result
+    # And its page: page 3 (or page 1 again) served for page 2 would otherwise be saved as
+    # page 2. The first page's title has no marker.
+    marker = _PAGE_MARKER.search(channel.findtext("title") or "")
+    stated_page = int(marker.group(1)) if marker else 1
+    if stated_page != number:
+        result.errors.append(f"wrong_page: the channel is page {stated_page}, not page {number}")
         return result
     for index, item in enumerate(items):
         try:

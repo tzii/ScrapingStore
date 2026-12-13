@@ -171,7 +171,7 @@ def get_within(
             if watch.expired:
                 raise ResponseTooSlow(f"response not complete after {timeout:g}s") from exc
             raise
-        if watch.expired or time.monotonic() > until:
+        if watch.expired:  # cut off at the limit (the read may have ended on the cut)
             raise ResponseTooSlow(f"response not complete after {timeout:g}s")
         return response, body
     finally:

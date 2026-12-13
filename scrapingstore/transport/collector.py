@@ -101,7 +101,16 @@ class BaseScraper(ABC):
 
     @staticmethod
     def stopping_reason(run: ScrapeRunResult, seen: set[str], result: PageResult) -> Optional[str]:
-        if result.fingerprint and result.fingerprint in seen:
+        earlier = {
+            product.source_key
+            for page in run.pages
+            if page.number < result.number
+            for product in page.products
+        }
+        shown = {product.source_key for product in result.products}
+        # The same page again, or every product on it already seen on earlier pages (in any
+        # order): the source served old content for this page.
+        if (result.fingerprint and result.fingerprint in seen) or (shown and shown <= earlier):
             result.errors.append("repeated_page: source repeated previously collected content")
             return "repeated_page"
         if result.fingerprint:

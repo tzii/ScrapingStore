@@ -203,7 +203,7 @@ def test_a_feed_must_be_the_one_that_was_asked_for(link, accepted):
     channel = f"<link>{link}</link>" if link else ""
     raw = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
     raw = raw.replace(b"<link>https://itch.io/games/top-sellers</link>", channel.encode(), 1)
-    result = parse_feed(raw, DEFAULT_FEED_URL + "?page=2", 2)
+    result = parse_feed(raw, DEFAULT_FEED_URL, 1)
     if accepted:
         assert result.status == "success" and len(result.products) == 36
     else:
@@ -375,3 +375,105 @@ def test_a_single_run_report_uses_the_scope_too(db_manager, tmp_path):
         db_manager, str(out), run_id=run_id, scope="itch.io top sellers on {first} ({runs} run)"
     )
     assert "itch.io top sellers on 2026-12-11 (1 run)" in out.read_text("utf-8")
+
+
+# --- Seventh review: the page asked for, a page already seen, and opaque guids ---
+
+PAGE_1 = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
+PAGE_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("raw", "number", "error"),
+    [
+        (PAGE_2, 2, None),
+        (PAGE_1, 1, None),
+        (PAGE_2.replace(b"- Page 2 -", b"- Page 3 -", 1), 2, "page 3, not page 2"),
+        (PAGE_1, 2, "page 1, not page 2"),  # page 1 again
+        (PAGE_2, 1, "page 2, not page 1"),  # the two pages swapped
+    ],
+)
+def test_a_page_must_be_the_one_that_was_asked_for(raw, number, error):
+    """Seventh review: page 3 served for page 2, page 1 served twice and the two real pages
+    swapped were all saved, and the daily check passed."""
+    url = DEFAULT_FEED_URL + (f"?page={number}" if number > 1 else "")
+    result = parse_feed(raw, url, number)
+    if error is None:
+        assert result.status == "success" and len(result.products) == 36
+    else:
+        assert result.status == "failed" and not result.products
+        assert result.errors == [f"wrong_page: the channel is {error}"]
+
+
+def test_a_page_of_games_already_seen_is_a_repeat_in_any_order():
+    """Seventh review: page 1 served again for page 2 with two items swapped had a new
+    fingerprint, so it was not taken for a repeat (36 games saved, run complete)."""
+    from scrapingstore.sources.results import ScrapeRunResult
+    from scrapingstore.transport.collector import BaseScraper
+
+    items = re.findall(rb"<item>.*?</item>", PAGE_1, re.S)
+    swapped = PAGE_1.replace(items[0], b"\0", 1).replace(items[1], items[0], 1)
+    swapped = swapped.replace(b"\0", items[1], 1)
+    swapped = swapped.replace(
+        b"<title>Top selling games - itch.io", b"<title>Top selling games - Page 2 - itch.io", 1
+    )
+    run = ScrapeRunResult(DEFAULT_FEED_URL, 2, "static", source_name="itch")
+    first = parse_feed(PAGE_1, DEFAULT_FEED_URL, 1)
+    again = parse_feed(swapped, DEFAULT_FEED_URL + "?page=2", 2)
+    assert again.status == "success" and again.fingerprint != first.fingerprint
+    run.pages.append(first)
+    seen: set[str] = set()
+    assert BaseScraper.stopping_reason(run, seen, first) is None
+    run.pages.append(again)
+    assert BaseScraper.stopping_reason(run, seen, again) == "repeated_page"
+    assert run.finish("repeated_page").status == "partial"
+
+
+def _one_item(guid: str, link: Optional[str]) -> bytes:
+    items = re.findall(rb"<item>.*?</item>", PAGE_1, re.S)
+    item = items[0].replace(
+        b"<guid>https://smilingsnailstudios.itch.io/dummy-warfare</guid>", guid.encode(), 1
+    )
+    real_link = b"<link>https://smilingsnailstudios.itch.io/dummy-warfare</link>"
+    item = item.replace(real_link, f"<link>{link}</link>".encode() if link else b"", 1)
+    head = PAGE_1[: PAGE_1.index(items[0])]
+    return head + item + b"</channel></rss>"
+
+
+@pytest.mark.parametrize(
+    ("guid", "link", "url"),
+    [
+        (
+            '<guid isPermaLink="false">itch-game-123</guid>',
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+        ),
+        (
+            "<guid>itch-game-123</guid>",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+        ),
+        (
+            "<guid>https://smilingsnailstudios.itch.io/dummy-warfare</guid>",
+            None,
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+        ),
+        ('<guid isPermaLink="false">itch-game-123</guid>', None, None),
+        (
+            "<guid>https://other.itch.io/another-game</guid>",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+            None,
+        ),
+    ],
+)
+def test_the_game_url_is_a_web_address_from_the_link_or_a_permalink_guid(guid, link, url):
+    """Seventh review: an opaque <guid isPermaLink="false"> was saved as the game URL and
+    identity (url:itch-game-123), next to a valid <link>."""
+    result = parse_feed(_one_item(guid, link), DEFAULT_FEED_URL, 1)
+    if url is None:
+        assert not result.products and result.rejected_cards == 1, result.errors
+        return
+    assert result.status == "success", result.errors
+    (game,) = result.products
+    assert game.product_url == url
+    assert game.source_id == "smilingsnailstudios/dummy-warfare"
