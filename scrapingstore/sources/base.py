@@ -166,14 +166,24 @@ _QUANTITY_LEFT = (
 # An image's number and the direction after it: "image 2 is top left", "photo #3 upper
 # left", "fig. 3 on the left", "picture # 2 is at the bottom left". It says where to look,
 # not how many are left, so it is taken out before stock is read. A direction needs a word
-# that leads to one ("is", "on", "the", "top" ...): "frame 0 units left" and "photo 3 left"
-# stay counts. Spaces here never cross a line, which ends a sentence.
+# that leads to one ("is", "on", "the", "top" ...; "image 2 is left of center"): "frame 0
+# units left" and "photo 3 left" stay counts. Spaces here never cross a line, which ends a
+# sentence. Each run of spaces before the number and right after it is read once and never
+# given back (a lookahead and a backreference make it atomic, as Python 3.10's re has no
+# possessive quantifier): what follows it is never a space, so no match is lost.
 _GAP = r"[^\S\n]"
+
+
+def _spaces(name: str) -> str:
+    return rf"(?=(?P<{name}>{_GAP}*))(?P={name})"
+
+
 _IMAGE_DIRECTION = re.compile(
     r"\b(?:image|photo|photograph|picture|pic|figure|fig|slide|thumbnail|view|video|frame"
-    rf"|illustration|diagram)s?\.?{_GAP}*#?{_GAP}*(?:\d+|one|two|three|four|five|six|seven"
-    rf"|eight|nine|ten){_GAP}+(?=(?:(?:is|are){_GAP}+)?(?:in|{_DIRECTION_WORD}|{_POSITION_WORD})"
-    rf"\b)(?:(?:is|are){_GAP}+)?(?:(?:on|at|to|in){_GAP}+)?"
+    rf"|illustration|diagram)s?\.?{_spaces('a')}(?:#{_spaces('b')})?(?:\d+|one|two|three"
+    rf"|four|five|six|seven|eight|nine|ten){_GAP}{_spaces('c')}"
+    rf"(?=(?:is|are|in|{_DIRECTION_WORD}|{_POSITION_WORD})\b)"
+    rf"(?:(?:is|are){_GAP}+)?(?:(?:on|at|to|in){_GAP}+)?"
     rf"(?:(?:the|your|my|our|their|his|her|its){_GAP}+)?(?:{_POSITION_WORD}{_GAP}+)?left\b"
 )
 # Words that make a sentence about stock. One that is none of the forms above is unclear.
@@ -234,7 +244,9 @@ def availability_signal(text: str) -> Tuple[str, Optional[str]]:
     statement and contradicts an in-stock one.
     """
     lower = PURCHASE_PHRASE.sub(".", _SCHEMA_URL.sub("", _plain_text(text).casefold()))
-    lower = _ODD_NUMBER.sub(" oddnumber ", _IMAGE_DIRECTION.sub(" image ", lower))
+    if "left" in lower:  # an image direction ends in "left"; most texts have none
+        lower = _IMAGE_DIRECTION.sub(" image ", lower)
+    lower = _ODD_NUMBER.sub(" oddnumber ", lower)
     found: set[str] = set()
     unclear = False
     for sentence, ending in _SENTENCE.findall(lower):
