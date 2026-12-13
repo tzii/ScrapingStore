@@ -479,27 +479,59 @@ def test_a_day_left_out_takes_what_only_it_saw_with_it(report_page, tmp_path, db
     assert "DummyWar" in names and "Other game" not in names
 
 
-def test_a_change_across_a_day_left_out_is_told_as_since_the_day_before(
-    report_page, tmp_path, db_manager
-):
-    """Eighth review: DummyWar cost USD 2, 1, 1 on 8-10 Dec, 9 Dec was rejected (page 2
-    empty), and the report said "On 10 Dec, 1 price dropped": it had dropped by 9 Dec."""
-    import re
-
+def test_a_day_left_out_long_ago_still_takes_what_only_it_saw(report_page, tmp_path, db_manager):
+    """Ninth review: with --history-runs 2, a partial day (another game in DummyWar's place,
+    page 2 failed) followed by four full days fell outside the runs read, so the game only it
+    saw was back in the CSV."""
     from scrapingstore.cli.app import _generate_pipeline_dashboard
     from tests.test_itch_feed import FIXTURES
 
     page_1 = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
     page_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
-    empty_2 = re.sub(rb"<item>.*?</item>", b"", page_2, flags=re.S)
+    other = page_1.replace(b"dummy-warfare", b"another-game").replace(b"DummyWar", b"Other game")
+    _save_itch_day(db_manager, [page_1, page_2], "2026-12-06T07:23:00+00:00")
+    _save_itch_day(db_manager, [other, None], "2026-12-07T07:23:00+00:00")  # partial
+    for day in range(8, 12):
+        _save_itch_day(db_manager, [page_1, page_2], f"2026-12-{day:02d}T07:23:00+00:00")
+    _generate_pipeline_dashboard(
+        db_manager, str(tmp_path / "daily.html"), history_runs=2, require_pages=2
+    )
+    page = report_page
+    page.goto("https://reports.test/daily.html")
+    names = {row["name"] for row in download_rows(page)}
+    assert "DummyWar" in names and "Other game" not in names
+    expect(page.locator("body")).not_to_contain_text("left out")
 
-    def priced(amount: bytes) -> bytes:  # DummyWar is the first item on page 1
-        head, item_, tail = page_1.partition(b"</item>")
-        return (
-            re.sub(rb"<price>.*?</price>", b"<price>" + amount + b"</price>", head, count=1)
-            + item_
-            + tail
-        )
+
+def _priced(amount: bytes) -> bytes:
+    """Feed page 1 with DummyWar (its first item) at this price."""
+    import re
+
+    from tests.test_itch_feed import FIXTURES
+
+    page_1 = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
+    head, item_, tail = page_1.partition(b"</item>")
+    return (
+        re.sub(rb"<price>.*?</price>", b"<price>" + amount + b"</price>", head, count=1)
+        + item_
+        + tail
+    )
+
+
+def test_a_change_across_a_day_left_out_is_told_as_since_the_day_before(
+    report_page, tmp_path, db_manager
+):
+    """Eighth review: DummyWar cost USD 2, 1, 1 on 8-10 Dec, 9 Dec was rejected (page 2
+    empty), and the report said "On 10 Dec, 1 price dropped": it had dropped by 9 Dec.
+    Ninth review: the drop's filter still read "1 product whose price dropped on 10 Dec"."""
+    import re
+
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+    from tests.test_itch_feed import FIXTURES
+
+    page_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
+    empty_2 = re.sub(rb"<item>.*?</item>", b"", page_2, flags=re.S)
+    priced = _priced
 
     _save_itch_day(db_manager, [priced(b"$2.00"), page_2], "2026-12-08T07:23:00+00:00")
     _save_itch_day(db_manager, [priced(b"$1.00"), empty_2], "2026-12-09T07:23:00+00:00")
@@ -512,6 +544,34 @@ def test_a_change_across_a_day_left_out_is_told_as_since_the_day_before(
     expect(page.locator("#lede")).to_have_text(
         "Since 8 Dec (1 run left out), \u25bc1 price dropped."
     )
+    page.locator('#lede button[data-ev="drop"]').click()
+    expect(page.locator("#status")).to_contain_text(
+        "1 product whose price dropped since 8 Dec (1 run left out)"
+    )
+
+
+def test_a_change_hidden_by_an_unreadable_price_is_not_called_no_change(
+    report_page, tmp_path, db_manager
+):
+    """Ninth review: DummyWar at USD 2, unreadable, USD 1 (a day the check rejected), USD 1
+    read "No price or stock changes since 9 Dec": its price changed across the gap."""
+    import re
+
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+    from tests.test_itch_feed import FIXTURES
+
+    page_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
+    empty_2 = re.sub(rb"<item>.*?</item>", b"", page_2, flags=re.S)
+    _save_itch_day(db_manager, [_priced(b"$2.00"), page_2], "2026-12-08T07:23:00+00:00")
+    _save_itch_day(db_manager, [_priced(b""), page_2], "2026-12-09T07:23:00+00:00")
+    _save_itch_day(db_manager, [_priced(b"$1.00"), empty_2], "2026-12-10T07:23:00+00:00")
+    _save_itch_day(db_manager, [_priced(b"$1.00"), page_2], "2026-12-11T07:23:00+00:00")
+    _generate_pipeline_dashboard(
+        db_manager, str(tmp_path / "daily.html"), history_runs=30, require_pages=2
+    )
+    page = report_page
+    page.goto("https://reports.test/daily.html")
+    expect(page.locator("#lede")).to_have_text("No confirmed changes since 9 Dec (1 run left out).")
 
 
 def test_the_price_index_reaches_the_latest_run_when_it_can(report_page, tmp_path):

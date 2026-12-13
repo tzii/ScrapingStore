@@ -8,7 +8,7 @@ import time
 import webbrowser
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 import typer
@@ -159,17 +159,19 @@ def coverage_gap(manifest: Dict[str, Any], require_pages: int = 0) -> Optional[s
 
 
 def _eligible_catalog(
+    db: DatabaseManager,
     products: List[Product],
     excluded: List[Dict[str, Any]],
-    covered: List[Tuple[Dict[str, Any], List[Product]]],
+    covered: List[Dict[str, Any]],
 ) -> List[Product]:
     """The catalog without what runs left out of the report saw: a product last seen by one
-    takes its latest observation from a run that is kept, and is dropped if none saw it."""
+    takes its latest observation from a run that covers its source, however long ago (not
+    only from the runs the report shows), and is dropped if none saw it."""
     excluded_ids = {m.get("run_id") for m in excluded}
-    latest: Dict[str, Product] = {}
-    for _, observations in covered:  # oldest to newest: the newest observation wins
-        for observation in observations:
-            latest[observation.source_key] = observation
+    latest = db.get_latest_observations(
+        {p.source_key for p in products if p.last_run_id in excluded_ids},
+        {str(m.get("run_id")) for m in covered},
+    )
     catalog: List[Product] = []
     for product in products:
         if product.last_run_id not in excluded_ids:
@@ -193,14 +195,18 @@ def _generate_pipeline_dashboard(
     were left out."""
     if run_id is None:
         products, run = db.get_catalog_snapshot()
-        fetched = db.get_multi_run_history(limit=history_runs * 2)
-        covered = [h for h in fetched if coverage_gap(h[0], require_pages) is None]
-        history = covered[-history_runs:]
+        # Every saved run with observations, oldest first: which runs are left out, and what
+        # the catalog may hold, does not depend on how many runs the report shows.
+        archived = [
+            m
+            for m in reversed(db.list_runs(limit=None))
+            if m.get("history_version") == HISTORY_VERSION
+        ]
+        covered = [m for m in archived if coverage_gap(m, require_pages) is None]
+        excluded = [m for m in archived if coverage_gap(m, require_pages) is not None]
+        history = [(m, db.get_run_products(str(m["run_id"]))) for m in covered[-history_runs:]]
         shown_from = str(history[0][0].get("started_at")) if history else ""
         kept = {m.get("run_id") for m, _ in history}
-        excluded = [
-            m for m, _ in fetched if m.get("run_id") not in {c.get("run_id") for c, _ in covered}
-        ]
         left_out = [m for m in excluded if str(m.get("started_at")) >= shown_from]
         # Each run shown says how many were left out just before it, so a change it shows
         # is told as one since the run before (the report does not know which day it was).
@@ -223,7 +229,7 @@ def _generate_pipeline_dashboard(
         if history and run is not None and run.get("run_id") not in kept:
             run, products = history[-1]  # the latest run is left out: show the last one kept
         elif excluded:
-            products = _eligible_catalog(products, excluded, covered)
+            products = _eligible_catalog(db, products, excluded, covered)
         label = _scope_label(scope, history) if scope else "Current stored catalog"
         if left_out:
             label += (

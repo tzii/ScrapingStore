@@ -10,7 +10,7 @@ import json
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import Connection, inspect, text
 from sqlalchemy.dialects.sqlite import insert
@@ -596,15 +596,15 @@ class DatabaseManager:
             record = session.get(CollectionRun, run_id)
             return json.loads(record.manifest_json) if record else None
 
-    def list_runs(self, limit: int = 20) -> List[Dict[str, Any]]:
-        if limit < 1:
+    def list_runs(self, limit: Optional[int] = 20) -> List[Dict[str, Any]]:
+        """The newest runs' manifests, newest first; every run's with limit=None."""
+        if limit is not None and limit < 1:
             raise ValueError("Run limit must be at least 1")
         with Session(self.engine) as session:
-            records = session.exec(
-                select(CollectionRun)
-                .order_by(col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc())
-                .limit(limit)
-            ).all()
+            query = select(CollectionRun).order_by(
+                col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc()
+            )
+            records = session.exec(query.limit(limit) if limit is not None else query).all()
             return [json.loads(record.manifest_json) for record in records]
 
     def get_run_pages(self, run_id: str) -> List[PageRecord]:
@@ -686,6 +686,29 @@ class DatabaseManager:
         archived = [m for m in manifests if m.get("history_version") == HISTORY_VERSION]
         archived.reverse()
         return [(m, self.get_run_products(m["run_id"])) for m in archived]
+
+    def get_latest_observations(
+        self, source_keys: Iterable[str], run_ids: Iterable[str]
+    ) -> Dict[str, Product]:
+        """Each key's newest observation saved by one of `run_ids`, however old, as it was
+        saved; keys none of those runs saw are left out."""
+        keys = sorted(set(source_keys))
+        allowed = set(run_ids)
+        latest: Dict[str, Product] = {}
+        with Session(self.engine) as session:
+            for start in range(0, len(keys), 500):  # within SQLite's bound-parameter limit
+                rows = session.exec(
+                    select(ProductObservation)
+                    .join(CollectionRun, col(ProductObservation.run_id) == col(CollectionRun.id))
+                    .where(col(ProductObservation.source_key).in_(keys[start : start + 500]))
+                    .order_by(col(CollectionRun.started_at), col(CollectionRun.id))
+                ).all()
+                for row in rows:  # oldest to newest: the newest observation wins
+                    if row.run_id in allowed:
+                        latest[row.source_key] = Product.model_validate(
+                            json.loads(row.snapshot_json)
+                        )
+        return latest
 
     def get_product_timeline(self, source_key: str) -> List[Dict[str, Any]]:
         """SQL-backed longitudinal timeline for one product key across all runs."""
