@@ -167,6 +167,14 @@ def test_price_contract(raw, expected, status):
         ("In stock. Image 2 at the top left.", "In Stock"),
         ("Out of stock. Picture 2 at top left.", "Out of Stock"),
         ("Out of stock. Only 1 on sale left.", "Unknown"),
+        # Fourteenth review: a number that labels an image is no count.
+        ("In stock. Image 2 is top left.", "In Stock"),
+        ("Out of stock. Picture 2 is bottom left.", "Out of Stock"),
+        ("In stock. See photo 3 upper left for details.", "In Stock"),
+        ("In stock. See image #2 top left.", "In Stock"),
+        ("Out of stock. Photos 1 and 2, top left.", "Out of Stock"),
+        ("In stock. Only 2 photos left.", "Unknown"),
+        ("Out of stock. One top left.", "Unknown"),
     ],
 )
 def test_availability_conflicts(raw, expected):
