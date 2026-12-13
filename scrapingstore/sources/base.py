@@ -166,12 +166,15 @@ _QUANTITY_LEFT = (
 # An image's number and the direction after it: "image 2 is top left", "photo #3 upper
 # left", "fig. 3 on the left", "picture # 2 is at the bottom left". It says where to look,
 # not how many are left, so it is taken out before stock is read. A direction needs a word
-# that leads to one ("on", "the", "top" ...), or "is left of" ("image 2 is left of
-# center"): "frame 0 units left", "photo 3 left" and "frames 0 are left" stay counts. Spaces here never cross a line, which ends a
-# sentence. Each run of spaces before the number and right after it is read once and never
-# given back (a lookahead and a backreference make it atomic, as Python 3.10's re has no
-# possessive quantifier): what follows it is never a space, so no match is lost.
+# that leads to one ("on", "the", "top" ...), or "is left" before a hyphen or a layout word
+# ("image 2 is left of center", "is left-aligned", "is left hand side"): "frame 0 units
+# left", "photo 3 left", "frames 0 are left" and "3 are left over" stay counts. Spaces here
+# never cross a line, which ends a sentence. Each run of spaces before the number, right
+# after it and after "is" is read once and never given back (a lookahead and a
+# backreference make it atomic, as Python 3.10's re has no possessive quantifier): what
+# follows it is never a space, so no match is lost.
 _GAP = r"[^\S\n]"
+_LAYOUT_WORD = r"(?:of|aligned|justified|hand|handed|side|most)"
 
 
 def _spaces(name: str) -> str:
@@ -182,9 +185,10 @@ _IMAGE_DIRECTION = re.compile(
     r"\b(?:image|photo|photograph|picture|pic|figure|fig|slide|thumbnail|view|video|frame"
     rf"|illustration|diagram)s?\.?{_spaces('a')}(?:#{_spaces('b')})?(?:\d+|one|two|three"
     rf"|four|five|six|seven|eight|nine|ten){_GAP}{_spaces('c')}"
-    rf"(?=(?:(?:is|are){_GAP}+)?(?:in|{_DIRECTION_WORD}|{_POSITION_WORD})\b"
-    rf"|(?:is|are){_GAP}+left{_GAP}+of\b)"
-    rf"(?:(?:is|are){_GAP}+)?(?:(?:on|at|to|in){_GAP}+)?"
+    rf"(?=(?:is|are){_GAP}{_spaces('d')}(?:(?:in|{_DIRECTION_WORD}|{_POSITION_WORD})\b"
+    rf"|left(?:-(?!overs?\b)[a-z]|{_GAP}{_spaces('e')}{_LAYOUT_WORD}\b))"
+    rf"|(?:in|{_DIRECTION_WORD}|{_POSITION_WORD})\b)"
+    rf"(?:(?:is|are){_GAP}{_spaces('f')})?(?:(?:on|at|to|in){_GAP}+)?"
     rf"(?:(?:the|your|my|our|their|his|her|its){_GAP}+)?(?:{_POSITION_WORD}{_GAP}+)?left\b"
 )
 # Words that make a sentence about stock. One that is none of the forms above is unclear.
