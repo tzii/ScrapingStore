@@ -106,6 +106,24 @@ def test_price_contract(raw, expected, status):
         ("This product is not in stock.", "Out of Stock"),
         ("It's not in stock", "Out of Stock"),
         ("This item isn't in stock", "Out of Stock"),
+        # Ninth review: a signed or fractional count, or a count in words, is no count of
+        # stock; fullwidth and other script digits and punctuation read as their ASCII form.
+        ("-1 in stock", "Unknown"),
+        ("\u22121 in stock", "Unknown"),
+        ("+3 in stock", "Unknown"),
+        ("Only -2 left", "Unknown"),
+        ("0.5 in stock", "Unknown"),
+        ("Only 2.5 left", "Unknown"),
+        ("In stock. Only zero left", "Unknown"),
+        ("In stock. None left", "Unknown"),
+        ("\uff13 in stock", "In Stock"),
+        ("Only \uff13 left", "In Stock"),
+        ("\u0663 in stock", "In Stock"),
+        ("\uff10 in stock", "Unknown"),
+        ("Out of stock\uff1f", "Unknown"),
+        ("Out of stock\u061f", "Unknown"),
+        ("\uff29\uff4e \uff53\uff54\uff4f\uff43\uff4b", "In Stock"),
+        ("In stock. Ships in 1.5 days", "In Stock"),
     ],
 )
 def test_availability_conflicts(raw, expected):
