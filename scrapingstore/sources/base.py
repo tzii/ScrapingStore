@@ -141,11 +141,16 @@ _RESTOCK_ALERT = re.compile(
     r"(?:(?:it|this(?:\s+item)?)\s+is\s+|it['\u2019]s\s+)?"
     r"(?:back\s+in[\s-]?stock|in[\s-]?stock|available(?:\s+again)?|restocked)"
 )
-# A count of what is left: "Only 0 left", "Only zero left", "None left", "2 units remaining"
-# (not "the image on the left" or "2 days remaining").
+# A count of what is left: a quantity, then at most two words, then "left" or "remaining":
+# "Only 0 left", "Only zero left", "None left", "No more units left", "0 products
+# remaining". Not "the image on the left" (no quantity) or "2 days remaining to order" (a
+# span of time).
+_TIME_WORD = (
+    r"(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|weeks?|wks?|months?|years?|nights?)"
+)
 _QUANTITY_LEFT = (
     r"\b(?:\d+|oddnumber|zero|none|no|nothing|one|two|three|four|five|six|seven|eight|nine"
-    r"|ten|few|several|some|any)\s+(?:(?:more|items?|units?|copies|pieces?)\s+)?"
+    rf"|ten|few|several|some|any)\s+(?:(?!{_TIME_WORD}\b)[a-z]+\s+){{0,2}}"
     r"(?:left|remaining)\b"
 )
 # Words that make a sentence about stock. One that is none of the forms above is unclear.
@@ -155,8 +160,13 @@ _STOCK_WORDS = re.compile(
 # A number with a sign, or with a point or comma before a digit ("-1", "+3", ".5", "0.5",
 # "-.5", "1,000"), is no count of what is in stock. Each is read as the word "oddnumber",
 # which no stock statement accepts, so neither the sign nor the point is lost with the
-# punctuation around a sentence.
-_ODD_NUMBER = re.compile(r"[-+\u00b1\u2010-\u2015\u2212]\s*[.,]?\d[\d.,]*|\d*[.,]\d[\d.,]*")
+# punctuation around a sentence. A point or comma counts only before a digit, so the full
+# stop after "$9.99." still ends its sentence; a match starts only where a run of digits
+# does, so a long run of digits is read once.
+_ODD_NUMBER = re.compile(
+    r"[-+\u00b1\u2010-\u2015\u2212]\s*[.,]?\d+(?:[.,]\d+)*"
+    r"|(?<![\d.,])\d*[.,]\d+(?:[.,]\d+)*"
+)
 # Question marks NFKC does not fold into "?" (it turns the Greek one into ";"), and the
 # inverted ones that open a question.
 _QUESTION_FORMS = str.maketrans(
