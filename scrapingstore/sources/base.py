@@ -143,29 +143,36 @@ _RESTOCK_ALERT = re.compile(
 )
 # A count of what is left: a quantity, then at most two words, then "left" or "remaining":
 # "Only 0 left", "Only zero left", "None left", "No more units left", "0 products
-# remaining". Not "the image on the left" (no quantity) or "2 days remaining to order" (a
-# span of time).
+# remaining". Not "the image on the left" (no quantity), "2 days remaining to order" or
+# "5 h remaining" (a span of time), or "image 2 on the left" (a direction: "left" after
+# "the", "on", "to" and the like).
 _TIME_WORD = (
-    r"(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|weeks?|wks?|months?|years?|nights?)"
+    r"(?:days?|d|hours?|hrs?|h|minutes?|mins?|seconds?|secs?|weeks?|wks?|months?|mos?"
+    r"|years?|yrs?|nights?)"
 )
+_DIRECTION_WORD = (
+    r"(?:the|your|my|our|their|his|her|its|to|on|at|far|top|bottom|upper|lower|middle"
+    r"|center|centre)"
+)
+_WORD = rf"(?!{_TIME_WORD}\b)[a-z]+\s+"
 _QUANTITY_LEFT = (
     r"\b(?:\d+|oddnumber|zero|none|no|nothing|one|two|three|four|five|six|seven|eight|nine"
-    rf"|ten|few|several|some|any)\s+(?:(?!{_TIME_WORD}\b)[a-z]+\s+){{0,2}}"
-    r"(?:left|remaining)\b"
+    rf"|ten|few|several|some|any)\s+(?:(?:{_WORD}){{0,2}}remaining"
+    rf"|(?:(?:{_WORD})?(?!{_DIRECTION_WORD}\b){_WORD})?left)\b"
 )
 # Words that make a sentence about stock. One that is none of the forms above is unclear.
 _STOCK_WORDS = re.compile(
     rf"stock|sold[\s-]?out|availab|pre-?order|back-?order|notify|{_QUANTITY_LEFT}"
 )
-# A number with a sign, or with a point or comma before a digit ("-1", "+3", ".5", "0.5",
-# "-.5", "1,000"), is no count of what is in stock. Each is read as the word "oddnumber",
-# which no stock statement accepts, so neither the sign nor the point is lost with the
-# punctuation around a sentence. A point or comma counts only before a digit, so the full
-# stop after "$9.99." still ends its sentence; a match starts only where a run of digits
-# does, so a long run of digits is read once.
+# A number with a sign, or with points or commas before a digit ("-1", "+3", ".5", "0.5",
+# "-.5", "1,000", "0..5"), is no count of what is in stock. Each is read as the word
+# "oddnumber", which no stock statement accepts, so neither the sign nor the point is lost
+# with the punctuation around a sentence. Points and commas count only before a digit, so
+# the full stop after "$9.99." still ends its sentence; a match starts only where a run of
+# digits and points does, so a long run of digits is read once.
 _ODD_NUMBER = re.compile(
-    r"[-+\u00b1\u2010-\u2015\u2212]\s*[.,]?\d+(?:[.,]\d+)*"
-    r"|(?<![\d.,])\d*[.,]\d+(?:[.,]\d+)*"
+    r"[-+\u00b1\u2010-\u2015\u2212]\s*[.,]*\d+(?:[.,]+\d+)*"
+    r"|(?<![\d.,])\d*(?:[.,]+\d+)+"
 )
 # Question marks NFKC does not fold into "?" (it turns the Greek one into ";"), and the
 # inverted ones that open a question.

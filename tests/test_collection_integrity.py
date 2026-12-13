@@ -145,6 +145,20 @@ def test_price_contract(raw, expected, status):
         ("In stock. No more units left.", "Unknown"),
         ("In stock. 0 products remaining.", "Unknown"),
         ("In stock. Only 2 more days remaining to order.", "In Stock"),
+        # Twelfth review: a numbered direction, a short unit of time, and a count written
+        # with two points.
+        ("In stock. See image 2 on the left.", "In Stock"),
+        ("Out of stock. See photo 1 on the left.", "Out of Stock"),
+        ("In stock. Photo 3 to the left.", "In Stock"),
+        ("In stock. Only 2 of these left.", "Unknown"),
+        ("In stock. 0 pieces left.", "Unknown"),
+        ("In stock. 5 h remaining.", "In Stock"),
+        ("In stock. 2 yrs remaining.", "In Stock"),
+        ("In stock. 3 mos remaining.", "In Stock"),
+        ("0..5 in stock", "Unknown"),
+        ("Only 0..5 in stock", "Unknown"),
+        ("Only 1,,5 left", "Unknown"),
+        ("Price $9.99.. In stock.", "In Stock"),
     ],
 )
 def test_availability_conflicts(raw, expected):
@@ -155,7 +169,13 @@ def test_a_long_run_of_digits_is_read_in_linear_time():
     """Eleventh review: 16,000 digits before " in stock" took 2.6 s (0.01 s before)."""
     import time
 
-    for text in ("1" * 64_000 + " in stock", "In stock. " + "9" * 64_000 + "."):
+    for text in (
+        "1" * 64_000 + " in stock",
+        "In stock. " + "9" * 64_000 + ".",
+        "In stock. " + "1." * 32_000 + ".",
+        "In stock. " + "." * 64_000,
+        "- " * 32_000 + "in stock",
+    ):
         start = time.perf_counter()
         availability_signal(text)
         assert time.perf_counter() - start < 1.0
