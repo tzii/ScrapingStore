@@ -124,6 +124,19 @@ def test_price_contract(raw, expected, status):
         ("Out of stock\u061f", "Unknown"),
         ("\uff29\uff4e \uff53\uff54\uff4f\uff43\uff4b", "In Stock"),
         ("In stock. Ships in 1.5 days", "In Stock"),
+        # Tenth review: a decimal with no leading digit, the Greek question mark (NFKC makes
+        # it ";"), and "left" or "remaining" with no quantity.
+        (".5 in stock", "Unknown"),
+        ("-.5 in stock", "Unknown"),
+        ("Only .5 left", "Unknown"),
+        ("Out of stock\u037e", "Unknown"),
+        ("\u00bfOut of stock", "Unknown"),
+        ("Out of stock\u2e2e", "Unknown"),
+        ("In stock. See image on the left.", "In Stock"),
+        ("In stock. 2 days remaining to order.", "In Stock"),
+        ("In stock. No more left", "Unknown"),
+        ("In stock. 2 units remaining", "Unknown"),
+        ("In stock - Only 3 left", "Unknown"),
     ],
 )
 def test_availability_conflicts(raw, expected):
