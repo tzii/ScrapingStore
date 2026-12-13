@@ -27,6 +27,8 @@ import xml.parsers.expat as expat
 from typing import List, Optional, Tuple, Union
 from urllib.parse import urlsplit, urlunsplit
 
+import idna
+
 from scrapingstore import PARSER_VERSION
 from scrapingstore.ledger.models import Product
 from scrapingstore.sources.base import ParsedPrice, default_page_url, parse_price
@@ -51,13 +53,22 @@ def _text(item: ET.Element, tag: str) -> Optional[str]:
 
 
 def itch_source_id(game_url: str) -> Optional[str]:
-    """Stable id from a game URL: https://creator.itch.io/slug -> creator/slug."""
-    parts = urlsplit(game_url)
-    # "creator.itch.io." is the same host as "creator.itch.io": one trailing dot is dropped.
-    host = re.sub(r"\.(?=:\d*$|$)", "", parts.netloc.lower(), count=1)
+    """Stable id from a game URL: https://creator.itch.io/slug -> creator/slug. The host is
+    read as a browser resolves it (_canonical_host), so every spelling of one host, such as
+    "creator.itch.io.", "creator.itch.io\u3002" or a Unicode name and its xn-- form, gives
+    one id; a port other than the scheme's default is kept."""
+    try:
+        parts = urlsplit(game_url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    host = _canonical_host(host) if host else None
     path = parts.path.strip("/")
     if not host or not path:
         return None
+    host = f"[{host}]" if ":" in host else host
+    if port is not None and port != _DEFAULT_PORTS.get(parts.scheme.lower()):
+        host = f"{host}:{port}"
     if host.endswith(".itch.io") and host != "www.itch.io":
         return f"{host[: -len('.itch.io')]}/{path}"
     return f"{host}/{path}"
@@ -118,42 +129,73 @@ _HOST_LABEL = r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
 _HOSTNAME = re.compile(rf"(?:{_HOST_LABEL}\.)*{_HOST_LABEL}")
 # A host whose last label is a number (decimal or 0x hex) is read as an IPv4 address.
 _NUMERIC_LABEL = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)")
+# The full stops IDNA reads as label separators.
+_IDNA_DOTS = str.maketrans(dict.fromkeys("\u3002\uff0e\uff61", "."))
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+# A page as a browser compares addresses: scheme, host, port, path and query.
+_PageKey = Tuple[str, str, int, str, str]
+
+
+def _canonical_host(host: str) -> Optional[str]:
+    """The host as a browser resolves it, in ASCII and without the root's trailing dot, or
+    None when a browser would refuse it. An IP address is written in its standard form. A
+    Unicode label is converted as Chromium does (IDNA 2008 with UTS #46, non-transitional),
+    so "caf\u00e9" is "xn--caf-dma", while a joiner out of place ("a\u200db") or a label
+    that begins with a combining mark is refused; an ASCII label is read as written, as
+    Chromium reads "xn--a". "\u3002" and the other IDNA full stops separate labels. A host whose last label is a number must be
+    a valid IPv4 address ("999.999.999.999" is not)."""
+    host = host.translate(_IDNA_DOTS)
+    if host.endswith("."):
+        host = host[:-1]
+    if not host:
+        return None
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+    labels = []
+    for label in host.split("."):
+        if not label.isascii():
+            try:
+                label = idna.encode(label, uts46=True, transitional=False).decode("ascii")
+            except UnicodeError:  # idna.IDNAError included
+                return None
+        labels.append(label.lower())
+    ascii_host = ".".join(labels)
+    if _NUMERIC_LABEL.fullmatch(labels[-1]):
+        try:
+            return str(ipaddress.IPv4Address(ascii_host))
+        except ValueError:  # a number a browser would read as an invalid IPv4 address
+            return None
+    if len(ascii_host) > 253 or not _HOSTNAME.fullmatch(ascii_host):
+        return None
+    return ascii_host
+
+
+def _page_key(text: str) -> Optional[_PageKey]:
+    """The page an http(s) address names, as a browser would compare it, or None when it is
+    no address a browser could open: it needs a valid host (_canonical_host), a port that is
+    a number in range if one is given, and no spaces. "https://:443/game" and
+    "https://bad host/game" are not addresses; "https://caf\u00e9.itch.io/g" and
+    "https://xn--caf-dma.itch.io./g" name one page."""
+    if any(char.isspace() for char in text):
+        return None
+    try:
+        parts = urlsplit(text)
+        host, port = parts.hostname, parts.port
+    except ValueError:  # a port that is not a number in range, or a malformed host
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in _DEFAULT_PORTS or not host:
+        return None
+    canonical = _canonical_host(host)
+    if canonical is None:
+        return None
+    return (scheme, canonical, port or _DEFAULT_PORTS[scheme], parts.path or "/", parts.query)
 
 
 def _is_web_url(text: str) -> bool:
-    """An http(s) address a browser could open: a valid host name (or IP address), a port
-    that is a number in range if one is given, and no spaces. "https://:443/game",
-    "https://bad host/game" and "https://999.999.999.999/game" are not. A host name may be
-    written in Unicode ("caf\u00e9.itch.io", checked in its IDNA form) and end in one dot."""
-    if any(char.isspace() for char in text):
-        return False
-    parts = urlsplit(text)
-    if parts.scheme not in ("http", "https"):
-        return False
-    try:
-        host, _ = parts.hostname, parts.port
-    except ValueError:  # a port that is not a number in range
-        return False
-    if host and host.endswith("."):
-        host = host[:-1]
-    if not host:
-        return False
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        pass
-    try:
-        ascii_host = host.encode("idna").decode("ascii")
-    except UnicodeError:  # an empty or overlong label, or a character IDNA refuses
-        return False
-    if _NUMERIC_LABEL.fullmatch(ascii_host.rsplit(".", 1)[-1]):
-        try:
-            ipaddress.IPv4Address(ascii_host)
-            return True
-        except ValueError:  # a number a browser would read as an invalid IPv4 address
-            return False
-    return len(ascii_host) <= 253 and bool(_HOSTNAME.fullmatch(ascii_host))
+    return _page_key(text) is not None
 
 
 def game_url(item: ET.Element) -> str:
@@ -161,8 +203,8 @@ def game_url(item: ET.Element) -> str:
     marked isPermaLink="false" is an opaque id, not a page, and so is an unmarked guid that
     is not written as a web address. Every <link>, every guid marked isPermaLink="true" and
     every unmarked guid written as an http(s) address must be a valid web address, and they
-    must all name the same page; otherwise, or with no page named at all, the item is
-    unusable."""
+    must all name the same page, as a browser compares them (_page_key); otherwise, or with
+    no page named at all, the item is unusable. The first of them is the game's URL."""
     links = [(element.text or "").strip() for element in item.findall("link")]
     for link in links:
         if not _is_web_url(link):
@@ -177,12 +219,13 @@ def game_url(item: ET.Element) -> str:
             if not _is_web_url(guid):
                 raise ValueError(f"permalink guid {guid!r} is not a web address")
             permalinks.append(guid)
-    urls = list(dict.fromkeys(links + permalinks))
-    if not urls:
+    pages = {_page_key(url): url for url in reversed(links + permalinks)}
+    if not pages:
         raise ValueError("no game page: neither guid nor link is a web address")
-    if len(urls) > 1:
+    if len(pages) > 1:
+        urls = list(dict.fromkeys(links + permalinks))
         raise ValueError(f"the item names different pages: {', '.join(urls)}")
-    return urls[0]
+    return next(iter(pages.values()))
 
 
 def parse_feed_item(item: ET.Element, feed_url: str) -> Product:

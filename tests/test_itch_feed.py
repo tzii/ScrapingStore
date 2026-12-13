@@ -503,6 +503,17 @@ def _one_item(guid: str, link: Optional[str]) -> bytes:
             "https://smilingsnailstudios.itch.io/dummy-warfare",
             None,
         ),
+        # Tenth review: a link and a permalink guid spelling one host two ways name one page.
+        (
+            "<guid>https://smilingsnailstudios.itch.io./dummy-warfare</guid>",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+        ),
+        (
+            "<guid>https://SmilingSnailStudios.itch.io\u3002/dummy-warfare</guid>",
+            "https://smilingsnailstudios.itch.io:443/dummy-warfare",
+            "https://smilingsnailstudios.itch.io:443/dummy-warfare",
+        ),
     ],
 )
 def test_the_game_url_is_a_web_address_from_the_link_or_a_permalink_guid(guid, link, url):
@@ -528,8 +539,20 @@ def test_the_game_url_is_a_web_address_from_the_link_or_a_permalink_guid(guid, l
         ("https://0x7f.0.0.1/game", None),
         ("https://smilingsnailstudios.itch.io../dummy-warfare", None),
         ("https://1.2.3.4/game", "1.2.3.4/game"),
-        ("https://caf\u00e9.itch.io/dummy-warfare", "caf\u00e9/dummy-warfare"),
+        ("https://caf\u00e9.itch.io/dummy-warfare", "xn--caf-dma/dummy-warfare"),
         ("https://smilingsnailstudios.itch.io./dummy-warfare", "smilingsnailstudios/dummy-warfare"),
+        # Tenth review: hosts Chromium refuses (a joiner out of place, a leading combining
+        # mark) were accepted, and an ideographic full stop as the root dot was refused.
+        ("https://a\u200db.itch.io/game", None),
+        ("https://\u0301a.itch.io/game", None),
+        ("https://xn--a.itch.io/game", "xn--a/game"),
+        ("https://caf\u00e9.itch.io\u3002/dummy-warfare", "xn--caf-dma/dummy-warfare"),
+        ("https://xn--caf-dma.itch.io/dummy-warfare", "xn--caf-dma/dummy-warfare"),
+        ("https://CAF\u00c9.itch.io/dummy-warfare", "xn--caf-dma/dummy-warfare"),
+        (
+            "https://smilingsnailstudios.itch.io:443/dummy-warfare",
+            "smilingsnailstudios/dummy-warfare",
+        ),
     ],
 )
 def test_a_game_host_is_a_valid_name_or_address(link, source_id):
