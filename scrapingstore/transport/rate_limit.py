@@ -348,10 +348,11 @@ class RobotsPolicy:
     def _hop_pacer(
         self, url: str, first: Optional[Tuple["RequestPacer", Optional[float]]]
     ) -> Tuple[Optional["RequestPacer"], Optional[float]]:
-        """The pacer and deadline for one robots.txt request: its own origin's. An origin the
+        """The pacer and deadline for one robots.txt request: its own origin's, as the
+        request is sent (a host written as "%3127.0.0.1" is sent to 127.0.0.1). An origin the
         run has not met yet gets a pacer of its own (with the first one's delay and deadline),
         which the run's later requests to it share (adopt_pacer())."""
-        origin = self._origin(url)
+        origin = self._origin(as_sent(url))
         with self._lock:
             entry = self._pacers.get(origin)
             if entry is None and first is not None:

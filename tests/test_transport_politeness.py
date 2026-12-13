@@ -787,12 +787,22 @@ def test_an_origin_is_one_however_its_port_is_written(written, origin):
     assert _rate_limit.RobotsPolicy._origin(written) == origin
 
 
-def test_a_robots_redirect_to_the_same_port_written_differently_is_paced(site, real_robots):
+@pytest.mark.parametrize(
+    "written",
+    [
+        "127.0.0.1:0",  # the port with a leading zero
+        "%3127.0.0.1:",  # the host percent-encoded: requests decodes it as it sends
+    ],
+)
+def test_a_robots_redirect_to_the_same_server_written_differently_is_paced(
+    site, real_robots, written
+):
     """Eighth review: robots.txt redirected to /rules on the same port written with a
-    leading zero; with --delay 1.5 the two requests arrived 1 ms apart."""
+    leading zero; with --delay 1.5 the two requests arrived 1 ms apart. Ninth review: so did
+    a redirect to the same host written as %3127.0.0.1."""
     site.routes["/robots.txt"] = lambda path, count: (
         302,
-        {"Location": site.url("/rules").replace("127.0.0.1:", "127.0.0.1:0")},
+        {"Location": site.url("/rules").replace("127.0.0.1:", written)},
         b"",
     )
     site.routes["/rules"] = lambda path, count: (200, {}, b"User-agent: *\nAllow: /")
