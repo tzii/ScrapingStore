@@ -203,6 +203,11 @@ def test_price_contract(raw, expected, status):
         ("Out of stock. Image 2 is left hand side.", "Out of Stock"),
         ("Out of stock. Of the original frames 3 are left-over.", "Unknown"),
         ("Out of stock. Of the original frames 3 are left over.", "Unknown"),
+        # Nineteenth review: only a layout word after the hyphen leads to a direction.
+        ("In stock. Of the original frames 0 are left-all gone!", "Unknown"),
+        ("Out of stock. Of the original frames 3 are left-hurry!", "Unknown"),
+        ("In stock. Image 2 is left\u2010aligned.", "In Stock"),
+        ("Out of stock. Picture #2 is left\u2011of\u2011center.", "Out of Stock"),
     ],
 )
 def test_availability_conflicts(raw, expected):
