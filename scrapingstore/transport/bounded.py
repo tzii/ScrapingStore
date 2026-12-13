@@ -135,7 +135,8 @@ def get_within(
     """GET url and have the whole response within `timeout` seconds of this call; returns
     (response, body). `on_headers(response)` runs as soon as the headers are in, before any
     body is read. Raises ResponseTooSlow when the response is not complete at the limit:
-    the connection is cut off then, whether it is still sending headers or body. A
+    a watchdog cuts the connection off then, whether it is still sending headers or body,
+    and a piece of body that a read returns after the limit is refused as well. A
     redirect's body is not read (body b""). With `max_bytes`, reading stops there.
     A body already in memory (a requests.Response built without a connection, or a test
     double that is not a requests.Response) is used as it is."""
@@ -171,6 +172,8 @@ def get_within(
             if watch.expired:
                 raise ResponseTooSlow(f"response not complete after {timeout:g}s") from exc
             raise
+        except ValueError as exc:  # requests reading a malformed redirect Location ("http://[x")
+            raise requests.exceptions.InvalidURL(f"invalid URL in the response: {exc}") from exc
         if watch.expired:  # cut off at the limit (the read may have ended on the cut)
             raise ResponseTooSlow(f"response not complete after {timeout:g}s")
         return response, body

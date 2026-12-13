@@ -58,6 +58,7 @@ ROBOTS_MAX_BYTES = 500 * 1024  # RFC 9309 2.5: parse at least 500 KiB
 
 
 ROBOTS_MAX_REDIRECTS = 5  # RFC 9309 2.3.1.2: follow at least five consecutive redirects
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 RobotsFetch = Callable[..., Tuple[Any, ...]]
@@ -294,8 +295,21 @@ class RobotsPolicy:
 
     @staticmethod
     def _origin(url: str) -> str:
+        """scheme://host[:port] as a request reaches it: the host in lower case, the port as
+        a number and left out when it is the scheme's default, so http://h:080, http://h:80
+        and http://h are one origin (with one pacer and one robots.txt)."""
         parts = urlsplit(url)
-        return f"{parts.scheme}://{parts.netloc.lower()}"
+        scheme = parts.scheme.lower()
+        try:
+            host, port = parts.hostname, parts.port
+        except ValueError:  # no usable port: compare the address as written
+            host, port = None, None
+        if host is None:
+            return f"{scheme}://{parts.netloc.lower()}"
+        host = f"[{host}]" if ":" in host else host
+        if port is None or port == _DEFAULT_PORTS.get(scheme):
+            return f"{scheme}://{host}"
+        return f"{scheme}://{host}:{port}"
 
     def pace(self, url: str, pacer: "RequestPacer", *, deadline: Optional[float] = None) -> None:
         """Space robots.txt requests for url's origin (each redirect hop included) with the
@@ -405,7 +419,11 @@ class RobotsPolicy:
                 return status, body, url
             if not body.strip():
                 return None, f"HTTP {status} redirect without a Location", url
-            url = urljoin(url, body.strip())
+            try:
+                url = urljoin(url, body.strip())
+                _ = urlsplit(url).port  # a port that is not a number in range raises too
+            except ValueError:
+                return None, f"HTTP {status} redirect to an invalid URL {body.strip()[:200]!r}", url
         return None, f"more than {ROBOTS_MAX_REDIRECTS} redirects", url
 
     def check(self, url: str) -> RobotsDecision:

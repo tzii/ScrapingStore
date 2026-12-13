@@ -772,6 +772,48 @@ def test_a_robots_redirect_s_retry_after_holds_back_the_hop_to_another_origin(si
         assert len(other.arrivals) == 1  # the hop that would pass the deadline was not made
 
 
+@pytest.mark.parametrize(
+    ("written", "origin"),
+    [
+        ("http://127.0.0.1:080/x", "http://127.0.0.1"),
+        ("http://127.0.0.1:80/x", "http://127.0.0.1"),
+        ("HTTPS://Example.TEST:443/x", "https://example.test"),
+        ("https://user@example.test:0443/x", "https://example.test"),
+        ("http://127.0.0.1:054191/x", "http://127.0.0.1:54191"),
+        ("http://[::1]:8080/x", "http://[::1]:8080"),
+    ],
+)
+def test_an_origin_is_one_however_its_port_is_written(written, origin):
+    assert _rate_limit.RobotsPolicy._origin(written) == origin
+
+
+def test_a_robots_redirect_to_the_same_port_written_differently_is_paced(site, real_robots):
+    """Eighth review: robots.txt redirected to /rules on the same port written with a
+    leading zero; with --delay 1.5 the two requests arrived 1 ms apart."""
+    site.routes["/robots.txt"] = lambda path, count: (
+        302,
+        {"Location": site.url("/rules").replace("127.0.0.1:", "127.0.0.1:0")},
+        b"",
+    )
+    site.routes["/rules"] = lambda path, count: (200, {}, b"User-agent: *\nAllow: /")
+    policy = _rate_limit.RobotsPolicy("ScrapingStore/test", timeout=5)
+    policy.pace(site.url("/products"), RequestPacer(0.5))
+    assert policy.check(site.url("/products")).allowed
+    assert [a.path for a in site.arrivals] == ["/robots.txt", "/rules"]
+    assert site.arrivals[1].at - site.arrivals[0].at >= 0.5 - JITTER
+
+
+@pytest.mark.parametrize("location", ["http://[bad", "http://127.0.0.1:99999/rules"])
+def test_a_robots_redirect_to_a_malformed_url_is_refused_not_a_crash(site, real_robots, location):
+    """Eighth review: a robots.txt redirect to http://[bad crashed the CLI with an uncaught
+    ValueError ("Invalid IPv6 URL") and no output."""
+    site.routes["/robots.txt"] = lambda path, count: (302, {"Location": location}, b"")
+    policy = _rate_limit.RobotsPolicy("ScrapingStore/test", timeout=5)
+    decision = policy.check(site.url("/products"))
+    assert not decision.allowed and "robots.txt unreachable" in decision.note
+    assert [a.path for a in site.arrivals] == ["/robots.txt"]
+
+
 def test_a_request_owns_the_pacer_until_it_ends():
     """Seventh review: before the browser's loop had used a pacer, a robots.txt redirect's
     request to a new origin was still in flight when that origin's robots.txt and a script
