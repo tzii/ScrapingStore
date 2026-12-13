@@ -196,6 +196,13 @@ def test_price_contract(raw, expected, status):
         ("Out of stock. Of the ten picture frames three are left for sale.", "Unknown"),
         ("Out of stock. Of the original frames one is left.", "Unknown"),
         ("In stock. Image 2 is on the left.", "In Stock"),
+        # Eighteenth review: a hyphen or a layout word after "is left" leads to a direction.
+        ("In stock. Image 2 is left-aligned.", "In Stock"),
+        ("Out of stock. Picture #2 is left-of-center.", "Out of Stock"),
+        ("In stock. Photos 3 are left aligned.", "In Stock"),
+        ("Out of stock. Image 2 is left hand side.", "Out of Stock"),
+        ("Out of stock. Of the original frames 3 are left-over.", "Unknown"),
+        ("Out of stock. Of the original frames 3 are left over.", "Unknown"),
     ],
 )
 def test_availability_conflicts(raw, expected):
@@ -221,6 +228,8 @@ def test_a_long_run_of_digits_is_read_in_linear_time():
         "In stock. " + "image " * 16_000,
         "In stock. Image 2 is" + " " * 64_000 + "left of center.",
         "In stock. Image 2 are" + " " * 64_000 + "left.",
+        "In stock. Image 2 is left" + " " * 64_000 + "of center.",
+        "In stock. Image 2 is" + " " * 64_000 + "left-aligned.",
     ):
         start = time.perf_counter()
         availability_signal(text)
