@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import ipaddress
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -112,25 +113,52 @@ def feed_price(price_raw: Optional[str], currency: str) -> ParsedPrice:
     return dataclasses.replace(parsed, raw=price_raw)
 
 
+_HOST_LABEL = r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
+_HOSTNAME = re.compile(rf"(?:{_HOST_LABEL}\.)*{_HOST_LABEL}")
+
+
 def _is_web_url(text: str) -> bool:
+    """An http(s) address a browser could open: a valid host name (or IP address), a port
+    that is a number in range if one is given, and no spaces. "https://:443/game" and
+    "https://bad host/game" are not."""
+    if any(char.isspace() for char in text):
+        return False
     parts = urlsplit(text)
-    return parts.scheme in ("http", "https") and bool(parts.netloc)
+    if parts.scheme not in ("http", "https"):
+        return False
+    try:
+        host, _ = parts.hostname, parts.port
+    except ValueError:  # a port that is not a number in range
+        return False
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return len(host) <= 253 and bool(_HOSTNAME.fullmatch(host))
 
 
 def game_url(item: ET.Element) -> str:
     """The game's page: the item's <link>, or its <guid> when that is a permalink. A guid
-    marked isPermaLink="false" (or not a web address) is an opaque id, not a page. A guid and
-    link naming different pages, or neither naming one, make the item unusable."""
-    link = _text(item, "link")
-    guid_element = item.find("guid")
-    guid = _text(item, "guid")
-    if guid_element is not None and (guid_element.get("isPermaLink") or "").lower() == "false":
-        guid = None
-    urls = list(dict.fromkeys(u for u in (link, guid) if u and _is_web_url(u)))
+    marked isPermaLink="false" (or not a web address) is an opaque id, not a page. Every
+    <link> must be a web address, and every link and permalink guid must name the same page;
+    otherwise, or with no page named at all, the item is unusable."""
+    links = [(element.text or "").strip() for element in item.findall("link")]
+    links = [link for link in links if link]
+    for link in links:
+        if not _is_web_url(link):
+            raise ValueError(f"link {link!r} is not a web address")
+    guids = [
+        (element.text or "").strip()
+        for element in item.findall("guid")
+        if (element.get("isPermaLink") or "").lower() != "false"
+    ]
+    urls = list(dict.fromkeys(links + [g for g in guids if g and _is_web_url(g)]))
     if not urls:
         raise ValueError("no game page: neither guid nor link is a web address")
     if len(urls) > 1:
-        raise ValueError(f"guid {guid} and link {link} name different pages")
+        raise ValueError(f"the item names different pages: {', '.join(urls)}")
     return urls[0]
 
 

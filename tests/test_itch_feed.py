@@ -464,6 +464,23 @@ def _one_item(guid: str, link: Optional[str]) -> bytes:
             "https://smilingsnailstudios.itch.io/dummy-warfare",
             None,
         ),
+        # Eighth review: a link with no host, a host with a space, or a second link to
+        # another game passed beside an opaque guid, as ":443/game" or "bad host/game".
+        ('<guid isPermaLink="false">itch-game-123</guid>', "https://:443/game", None),
+        ('<guid isPermaLink="false">itch-game-123</guid>', "https://bad host/game", None),
+        ('<guid isPermaLink="false">itch-game-123</guid>', "https://h.itch.io:99999/g", None),
+        (
+            '<guid isPermaLink="false">itch-game-123</guid>',
+            "https://other.itch.io/another-game</link><link>"
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+            None,
+        ),
+        (
+            '<guid isPermaLink="false">itch-game-123</guid>',
+            "https://smilingsnailstudios.itch.io/dummy-warfare</link><link>"
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+        ),
     ],
 )
 def test_the_game_url_is_a_web_address_from_the_link_or_a_permalink_guid(guid, link, url):
