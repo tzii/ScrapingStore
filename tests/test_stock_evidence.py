@@ -795,9 +795,51 @@ def test_a_hidden_link_inside_the_shown_title_does_not_identify_the_product():
 
 
 def test_a_card_whose_id_and_link_disagree_is_rejected():
-    """Sixth review: data-product-id 99 on a card linking to /products/1 kept ID 99."""
+    """Sixth review: data-product-id 99 on a card linking to /products/1 kept ID 99.
+    Seventh review: a query string on the link (/products/1?ref=top) skipped the check."""
     with pytest.raises(ValueError, match="data-product-id 7 and its product link"):
         _card('<a class="card-header" href="/products/1"><h4>Shown</h4></a>')
+    with pytest.raises(ValueError, match="data-product-id 7 and its product link"):
+        _card('<a class="card-header" href="/products/1?ref=top"><h4>Shown</h4></a>')
+    product = _card('<a class="card-header" href="/products/7?ref=top"><h4>Shown</h4></a>')
+    assert product.product_url == "https://sandbox.oxylabs.io/products/7?ref=top"
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        '<a class="card-header" href="/products/7"><h4>Shown</h4></a>'
+        '<a class="card-header" href="/products/2"><h4>Other</h4></a>',
+        '<h4><a href="/products/7">Shown</a></h4><a class="card-header" href="/products/2">Other</a>',
+        '<a class="card-header" href="/products/7"><h4>Shown</h4></a>'
+        '<a class="card-header" href="/products/2"><h4>Shown</h4></a>',
+        '<a class="card-header" href="/products/7"><h4>Shown</h4></a><h4>Other</h4>',
+    ],
+)
+def test_every_shown_title_and_header_link_must_name_the_same_product(inner):
+    """Seventh review: a second shown card header (its own title, linking to /products/2)
+    after the first was ignored, and the card saved as product 1."""
+    with pytest.raises(ValueError, match="more than one product"):
+        _card(inner)
+
+
+@pytest.mark.parametrize(
+    ("meta", "text"),
+    [
+        ("InStock", "Back in stock Monday"),
+        ("OutOfStock", "Notify me if out of stock"),
+        ("InStock", "May be in stock"),
+    ],
+)
+def test_a_detail_page_that_hedges_does_not_confirm_its_metadata(meta, text):
+    """Seventh review: these sentences were read as In, Out and In Stock, agreeing with the
+    page's og:availability, so the stock was saved."""
+    page = _detail_page(f'<p class="availability">{text}</p>').replace(
+        b'content="InStock"', f'content="{meta}"'.encode()
+    )
+    facts = OxylabsAdapter().parse_detail_availability(page)
+    assert facts.availability == "Unknown"
+    assert facts.reason == "detail page availability fields disagree"
 
 
 def test_stock_stated_on_the_card_element_itself_counts():
