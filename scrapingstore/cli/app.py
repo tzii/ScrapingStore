@@ -8,7 +8,7 @@ import time
 import webbrowser
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 import typer
@@ -24,6 +24,7 @@ from scrapingstore.cli.tui import run_tui
 from scrapingstore.config import get_settings
 from scrapingstore.io_utils import atomic_write_text, utc_now
 from scrapingstore.ledger.database import HISTORY_VERSION, DatabaseManager
+from scrapingstore.ledger.models import Product
 from scrapingstore.logger import get_logger, setup_logger
 from scrapingstore.quality.gates import evaluate_quality_gate
 from scrapingstore.quality.smells import detect_smells
@@ -143,9 +144,11 @@ def _scope_label(template: str, history: list) -> str:
 def coverage_gap(manifest: Dict[str, Any], require_pages: int = 0) -> Optional[str]:
     """Why a run cannot stand for what its source held (None when it can): it did not
     complete, or one of pages 1..require_pages has no products. Comparing with such a run
-    would report its missing products as gone, and their return as new."""
+    would report its missing products as gone, and their return as new. With require_pages
+    (the daily rule, as scripts/check_latest_run.py applies it) a degraded run, one whose
+    data failed the quality gate, does not count either."""
     status = manifest.get("status")
-    if status not in ("complete", "degraded"):
+    if status != "complete" and (require_pages or status != "degraded"):
         return f"run {status}"
     pages = {page.get("page"): page for page in manifest.get("pages") or []}
     for number in range(1, require_pages + 1):
@@ -153,6 +156,27 @@ def coverage_gap(manifest: Dict[str, Any], require_pages: int = 0) -> Optional[s
         if page.get("status") != "success" or not page.get("products"):
             return f"page {number} has no products"
     return None
+
+
+def _eligible_catalog(
+    products: List[Product],
+    excluded: List[Dict[str, Any]],
+    covered: List[Tuple[Dict[str, Any], List[Product]]],
+) -> List[Product]:
+    """The catalog without what runs left out of the report saw: a product last seen by one
+    takes its latest observation from a run that is kept, and is dropped if none saw it."""
+    excluded_ids = {m.get("run_id") for m in excluded}
+    latest: Dict[str, Product] = {}
+    for _, observations in covered:  # oldest to newest: the newest observation wins
+        for observation in observations:
+            latest[observation.source_key] = observation
+    catalog: List[Product] = []
+    for product in products:
+        if product.last_run_id not in excluded_ids:
+            catalog.append(product)
+        elif product.source_key in latest:
+            catalog.append(latest[product.source_key])
+    return catalog
 
 
 def _generate_pipeline_dashboard(
@@ -174,13 +198,32 @@ def _generate_pipeline_dashboard(
         history = covered[-history_runs:]
         shown_from = str(history[0][0].get("started_at")) if history else ""
         kept = {m.get("run_id") for m, _ in history}
-        left_out = [
-            m
-            for m, _ in fetched
-            if m.get("run_id") not in kept and str(m.get("started_at")) >= shown_from
+        excluded = [
+            m for m, _ in fetched if m.get("run_id") not in {c.get("run_id") for c, _ in covered}
+        ]
+        left_out = [m for m in excluded if str(m.get("started_at")) >= shown_from]
+        # Each run shown says how many were left out just before it, so a change it shows
+        # is told as one since the run before (the report does not know which day it was).
+        history = [
+            (
+                {
+                    **manifest,
+                    "left_out_before": sum(
+                        1
+                        for m in left_out
+                        if (str(history[i - 1][0].get("started_at")) if i else "")
+                        < str(m.get("started_at"))
+                        < str(manifest.get("started_at"))
+                    ),
+                },
+                observations,
+            )
+            for i, (manifest, observations) in enumerate(history)
         ]
         if history and run is not None and run.get("run_id") not in kept:
             run, products = history[-1]  # the latest run is left out: show the last one kept
+        elif excluded:
+            products = _eligible_catalog(products, excluded, covered)
         label = _scope_label(scope, history) if scope else "Current stored catalog"
         if left_out:
             label += (

@@ -856,9 +856,15 @@ footer .linkbtn:hover { color: var(--ink); }
     var parts = EVENTS.filter(function (e) { return e[1] > 0; }).map(function (e) {
       return '<button type="button" data-ev="' + e[0] + '" aria-pressed="' + (state.ev === e[0]) + '">' + e[2](e[1]) + '</button>';
     });
+    // With runs left out just before the latest, its changes are since the run before it,
+    // on a day the report cannot name.
+    var skipped = runs[L].left_out_before || 0;
+    var when = skipped
+      ? 'since ' + esc(runLabels[L - 1]) + ' (' + skipped + ' ' + plural(skipped, 'run', 'runs') + ' left out)'
+      : 'on ' + esc(dateShort(latestDate));
     lede.innerHTML = parts.length
-      ? 'On ' + esc(dateShort(latestDate)) + ', ' + joinAnd(parts) + '.'
-      : (gapTotal ? 'No confirmed changes on ' : 'No price or stock changes on ') + esc(dateShort(latestDate)) + '.';
+      ? when.charAt(0).toUpperCase() + when.slice(1) + ', ' + joinAnd(parts) + '.'
+      : (gapTotal && !skipped ? 'No confirmed changes ' : 'No price or stock changes ') + when + '.';
   }
 
   (function renderFacts() {
@@ -1306,6 +1312,7 @@ footer .linkbtn:hover { color: var(--ink); }
   function overviewTip(kind, i) {
     var r = runs[i];
     var lines = ['<b>' + esc(runLabels[i]) + '</b>' + (r.status === 'degraded' ? ' <span class="tip-sub">&middot; only ' + readablePct(r) + '% of prices read</span>' : '')];
+    if (r.left_out_before) lines.push('<span class="tip-sub">Changes since ' + esc(runLabels[i - 1]) + '; ' + r.left_out_before + ' ' + plural(r.left_out_before, 'incomplete run', 'incomplete runs') + ' between them left out</span>');
     if (kind === 'index') {
       var p = INDEX[i];
       if (INDEX_BASE !== null && i === INDEX_BASE) lines.push('Starting point');

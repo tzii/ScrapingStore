@@ -74,6 +74,8 @@ def _run_entry(manifest: Mapping[str, Any], observations: Sequence[Any]) -> Dict
         "degraded_reasons": list(manifest.get("degraded_reasons") or []),
         "observed": len(observations),
         "readable_prices": sum(1 for p in observations if _get(p, "price") is not None),
+        # Runs left out of the report (see coverage_gap) between this one and the one before.
+        "left_out_before": int(manifest.get("left_out_before") or 0),
     }
 
 
