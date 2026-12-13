@@ -118,17 +118,20 @@ PURCHASE_PHRASE = re.compile(rf"\b(?:{_PURCHASE_PHRASE})\b", re.IGNORECASE)
 # "Notify me if out of stock", "May be in stock", "No longer out of stock") is not a clear
 # statement of stock now, and makes the text Unknown. A list of what to accept stays
 # correct as stores find new ways to hedge; a list of hedges to reject never did.
-_SUBJECT = r"(?:(?:(?:this\s+)?(?:item|product)|it)\s+is\s+|it['\u2019]s\s+|is\s+)?"
+_NOUN = r"(?:(?:this\s+)?(?:item|product)|it)"
+_SUBJECT = rf"(?:{_NOUN}\s+is\s+|it['\u2019]s\s+|is\s+)?"
+_COUNT = r"0*[1-9]\d*"  # a quantity in stock must be at least one: "Only 0 left" is not
 _IN_STOCK_STATEMENT = re.compile(
     rf"{_SUBJECT}(?:(?:currently|now)\s+)?(?:back\s+)?in[\s-]?stock(?:\s+now)?"
-    r"(?:\s*\(?\d+\s+available\)?)?"
-    r"|only\s+\d+\s+left(?:\s+in[\s-]?stock)?"
-    r"|\d+\s+(?:left\s+)?in[\s-]?stock"
+    rf"(?:\s*\(?{_COUNT}\s+available\)?)?"
+    rf"|only\s+{_COUNT}\s+left(?:\s+in[\s-]?stock)?"
+    rf"|{_COUNT}\s+(?:left\s+)?in[\s-]?stock"
 )
 _OUT_OF_STOCK_STATEMENT = re.compile(
     rf"{_SUBJECT}(?:(?:currently|temporarily|now)\s+)?"
     r"(?:out[\s-]?of[\s-]?stock|sold[\s-]?out|unavailable)"
-    r"|(?:(?:is\s+)?not|isn['\u2019]t|no\s+longer)(?:\s+currently)?\s+in[\s-]?stock"
+    rf"|{_SUBJECT}(?:currently\s+)?(?:not|no\s+longer)(?:\s+currently)?\s+in[\s-]?stock"
+    rf"|(?:{_NOUN}\s+)?isn['\u2019]t(?:\s+currently)?\s+in[\s-]?stock"
 )
 # "Notify me when back in stock" is offered beside items that are out of stock: it agrees
 # with an out-of-stock statement and contradicts an in-stock one, but says nothing alone.
@@ -137,11 +140,16 @@ _RESTOCK_ALERT = re.compile(
     r"(?:(?:it|this(?:\s+item)?)\s+is\s+|it['\u2019]s\s+)?"
     r"(?:back\s+in[\s-]?stock|in[\s-]?stock|available(?:\s+again)?|restocked)"
 )
-# Words that make a sentence about stock. One that is none of the forms above is unclear.
-_STOCK_WORDS = re.compile(r"stock|sold[\s-]?out|availab|pre-?order|back-?order|notify")
+# Words that make a sentence about stock (a count of what is left too: "Only 0 left").
+# One that is none of the forms above is unclear.
+_STOCK_WORDS = re.compile(
+    r"stock|sold[\s-]?out|availab|pre-?order|back-?order|notify|\d+\s+(?:left|remaining)\b"
+)
 _SCHEMA_URL = re.compile(r"(?:https?://)?(?:www\.)?schema\.org/")
 _LABEL = re.compile(r"^(?:availability|stock\s+status|stock|status)\b\s*:?\s*")
-_SENTENCE_BREAK = re.compile(r"[.;!?|\n\u2022\u00b7]+")
+# Each sentence with the punctuation that ends it: a question ("Out of stock?") states
+# nothing.
+_SENTENCE = re.compile(r"([^.;!?|\n\u2022\u00b7]*)([.;!?|\n\u2022\u00b7]*)")
 
 
 def availability_signal(text: str) -> Tuple[str, Optional[str]]:
@@ -152,7 +160,8 @@ def availability_signal(text: str) -> Tuple[str, Optional[str]]:
     stock", "Sold out", "Not in stock", or the schema.org values InStock, OutOfStock and
     SoldOut. A sentence that talks about stock in any other way ("In stock soon", "Back in
     stock Monday", "May be in stock", "Notify me if out of stock", "No longer out of
-    stock") makes the whole text Unknown, as do statements that disagree. Purchase buttons
+    stock", "Out of stock?", "0 in stock", "Only 0 left") makes the whole text Unknown, as do
+    statements that disagree. Purchase buttons
     ("Add to Basket") are not evidence of stock: stores show them on every card, in stock or
     not, so they are left out. "Notify me when back in stock" supports an out-of-stock
     statement and contradicts an in-stock one.
@@ -160,12 +169,14 @@ def availability_signal(text: str) -> Tuple[str, Optional[str]]:
     lower = PURCHASE_PHRASE.sub(".", _SCHEMA_URL.sub("", text.casefold()))
     found: set[str] = set()
     unclear = False
-    for sentence in _SENTENCE_BREAK.split(lower):
+    for sentence, ending in _SENTENCE.findall(lower):
         sentence = " ".join(sentence.split())
         sentence = _LABEL.sub("", re.sub(r"^[\W_]+|[\W_]+$", "", sentence))
         if not sentence:
             continue
-        if _IN_STOCK_STATEMENT.fullmatch(sentence):
+        if "?" in ending:
+            unclear = unclear or bool(_STOCK_WORDS.search(sentence))
+        elif _IN_STOCK_STATEMENT.fullmatch(sentence):
             found.add("In Stock")
         elif _OUT_OF_STOCK_STATEMENT.fullmatch(sentence):
             found.add("Out of Stock")

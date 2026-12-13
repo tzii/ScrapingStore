@@ -95,6 +95,17 @@ def test_price_contract(raw, expected, status):
         ("https://schema.org/InStock", "In Stock"),
         ("OutOfStock", "Out of Stock"),
         ("In stock Add to basket", "In Stock"),
+        # Eighth review: a count of zero, or a question, states no stock; a plain negative
+        # may have a subject.
+        ("0 in stock", "Unknown"),
+        ("In stock (0 available)", "Unknown"),
+        ("Only 0 left", "Unknown"),
+        ("Out of stock?", "Unknown"),
+        ("Is it in stock?", "Unknown"),
+        ("Only 3 left", "In Stock"),
+        ("This product is not in stock.", "Out of Stock"),
+        ("It's not in stock", "Out of Stock"),
+        ("This item isn't in stock", "Out of Stock"),
     ],
 )
 def test_availability_conflicts(raw, expected):

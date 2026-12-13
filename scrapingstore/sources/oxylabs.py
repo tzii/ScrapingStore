@@ -310,22 +310,27 @@ def parse_detail_availability(content: Union[str, bytes]) -> DetailAvailability:
     The page states it twice: machine-readable in <meta property="og:availability"
     content="InStock|OutOfStock"> and as visible text in <p class="availability">. Both
     must be present and agree; anything else is Unknown with the reason recorded. Only text
-    the markup does not hide counts as visible, and every such availability text must agree.
+    the markup does not hide counts as visible, and every such availability text must agree,
+    in every shown product block on the page; the shown titles must all name one product.
     """
     raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
     soup = BeautifulSoup(raw_bytes.decode("utf-8", errors="replace"), "html.parser")
-    info = soup.select_one(".product-info-wrapper")
-    titles = [
-        text
-        for el in (info.select("h2.title") if info else [])
-        if _rendered(el) and (text := _visible_text(el))
-    ]
+    infos = [el for el in soup.select(".product-info-wrapper") if _rendered(el)]
+    titles = list(
+        dict.fromkeys(
+            text
+            for info in infos
+            for el in info.select("h2.title")
+            if _rendered(el) and (text := _visible_text(el))
+        )
+    )
     title = titles[0] if titles else None
     metas = soup.select("meta[property='og:availability']")
     meta_raw = str(metas[0].get("content") or "").strip() if len(metas) == 1 else ""
     shown = [
         text
-        for el in (info.select("p.availability") if info else [])
+        for info in infos
+        for el in info.select("p.availability")
         if _rendered(el) and (text := _visible_text(el))
     ]
     visible_raw = "; ".join(dict.fromkeys(shown))
@@ -339,6 +344,10 @@ def parse_detail_availability(content: Union[str, bytes]) -> DetailAvailability:
     )
     from_meta = _SCHEMA_AVAILABILITY.get(meta_raw.casefold())
     from_text = {availability_signal(text)[0] for text in shown}
+    if len(titles) > 1:
+        return DetailAvailability(
+            "Unknown", evidence or None, "detail page shows more than one product title", title
+        )
     if from_meta is None:
         return DetailAvailability(
             "Unknown", evidence or None, "detail page has no og:availability", title

@@ -870,3 +870,25 @@ def test_negated_and_conditional_text_does_not_confirm_in_stock(text, og, availa
         b'content="InStock"', f'content="{og}"'.encode()
     )
     assert OxylabsAdapter().parse_detail_availability(page).availability == availability
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ('<h2 class="title">Different game</h2>', "detail page shows more than one product title"),
+        (
+            '</div><div class="product-info-wrapper"><p class="availability">Out of Stock</p>',
+            "detail page availability fields disagree",
+        ),
+    ],
+)
+def test_every_shown_detail_block_must_name_one_product_and_agree(extra, reason):
+    """Eighth review: a second shown title ("Different game") on the detail page, or a
+    second product block stating the opposite stock, was ignored: the first one won."""
+    page = _detail_page(f'<p class="availability">In Stock</p>{extra}')
+    facts = OxylabsAdapter().parse_detail_availability(page)
+    assert (facts.availability, facts.reason) == ("Unknown", reason)
+    hidden = _detail_page(
+        '<p class="availability">In Stock</p><h2 class="title" hidden>Different game</h2>'
+    )
+    assert OxylabsAdapter().parse_detail_availability(hidden).availability == "In Stock"
