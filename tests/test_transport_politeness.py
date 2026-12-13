@@ -782,27 +782,38 @@ def test_a_request_owns_the_pacer_until_it_ends():
 
     pacer = RequestPacer(0)
     assert pacer.wait_sync()  # a request in flight, claimed from this thread
-    started: List[float] = []
-    other = threading.Thread(target=lambda: started.append(pacer.wait_sync() and time.monotonic()))
+    spans: List[Tuple[float, float]] = []  # (start, end) of each later request
+
+    def thread_request() -> None:
+        assert pacer.wait_sync()
+        start = time.monotonic()
+        time.sleep(0.05)
+        spans.append((start, time.monotonic()))
+        pacer.finished()
+
+    other = threading.Thread(target=thread_request)
     other.start()
 
-    async def loop_request() -> float:
+    async def loop_request() -> None:
         assert await pacer.acquire_async()
-        at = time.monotonic()
+        start = time.monotonic()
+        await asyncio.sleep(0.05)
+        spans.append((start, time.monotonic()))
         pacer.release_async()
-        return at
 
     async def main() -> float:
         task = asyncio.ensure_future(loop_request())
         await asyncio.sleep(0.3)
-        assert not task.done() and not started  # neither starts while the request is out
+        assert not task.done() and not spans  # neither starts while the request is out
         ended = time.monotonic()
         pacer.finished()
-        first = await asyncio.wait_for(task, 2)
-        assert first >= ended
+        await asyncio.wait_for(task, 2)
         return ended
 
     ended = asyncio.run(main())
     other.join(2)
-    assert started and started[0] >= ended
-    pacer.finished()
+    # Either may go next (on Linux the woken thread usually wins, on Windows the loop),
+    # but only once the first request has ended, and never both at once.
+    assert len(spans) == 2
+    first, second = sorted(spans)
+    assert first[0] >= ended and second[0] >= first[1]
