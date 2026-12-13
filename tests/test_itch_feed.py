@@ -16,6 +16,7 @@ from scrapingstore.sources.itch import (
     NO_STOCK_REASON,
     ItchFeedAdapter,
     feed_price,
+    itch_source_id,
     parse_feed,
 )
 from scrapingstore.sources.oxylabs import OxylabsAdapter
@@ -552,6 +553,32 @@ def test_the_game_url_is_a_web_address_from_the_link_or_a_permalink_guid(guid, l
 
 
 @pytest.mark.parametrize(
+    ("guid", "link", "same_page"),
+    [
+        ("https://name@h.itch.io/g", "https://name:@h.itch.io/g", True),
+        ("https://caf%C3%A9@h.itch.io/g", "https://caf\u00e9@h.itch.io/g", True),
+        ("https://a%40b@h.itch.io/g", "https://a@b@h.itch.io/g", True),
+        ("https://h.itch.io/g", "https://:@h.itch.io/g", True),
+        ("https://h.itch.io/g", "https://@h.itch.io/g", True),
+        ("https://name@h.itch.io/g", "https://other@h.itch.io/g", False),
+        ("https://name@h.itch.io/g", "https://name:pw@h.itch.io/g", False),
+        ("https://name@h.itch.io/g", "https://h.itch.io/g", False),
+        ("https://caf%c3%a9@h.itch.io/g", "https://caf\u00e9@h.itch.io/g", False),
+    ],
+)
+def test_credentials_compare_as_a_browser_writes_them_back(guid, link, same_page):
+    """Twelfth review: "name:@" and "name@", or "caf\u00e9@" and "caf%C3%A9@", are written
+    back alike by a browser, yet made the item unusable."""
+    result = parse_feed(_one_item(f"<guid>{guid}</guid>", link), DEFAULT_FEED_URL, 1)
+    if not same_page:
+        assert not result.products and result.rejected_cards == 1, result.errors
+        return
+    assert result.status == "success", result.errors
+    (game,) = result.products
+    assert game.product_url == link
+
+
+@pytest.mark.parametrize(
     ("link", "source_id"),
     [
         # Ninth review: an IPv4 address out of range was accepted as a host, while a host
@@ -561,25 +588,35 @@ def test_the_game_url_is_a_web_address_from_the_link_or_a_permalink_guid(guid, l
         ("https://0x7f.0.0.1/game", None),
         ("https://smilingsnailstudios.itch.io../dummy-warfare", None),
         ("https://1.2.3.4/game", "1.2.3.4/game"),
-        ("https://caf\u00e9.itch.io/dummy-warfare", "caf\u00e9/dummy-warfare"),
+        ("https://caf\u00e9.itch.io/dummy-warfare", "xn--caf-dma/dummy-warfare"),
         ("https://smilingsnailstudios.itch.io./dummy-warfare", "smilingsnailstudios/dummy-warfare"),
         # Tenth review: hosts Chromium refuses (a joiner out of place, a leading combining
         # mark) were accepted, and an ideographic full stop as the root dot was refused.
         ("https://a\u200db.itch.io/game", None),
         ("https://\u0301a.itch.io/game", None),
         ("https://xn--a.itch.io/game", "xn--a/game"),
-        ("https://caf\u00e9.itch.io\u3002/dummy-warfare", "caf\u00e9/dummy-warfare"),
+        ("https://caf\u00e9.itch.io\u3002/dummy-warfare", "xn--caf-dma/dummy-warfare"),
         ("https://xn--caf-dma.itch.io/dummy-warfare", "xn--caf-dma/dummy-warfare"),
-        ("https://CAF\u00c9.itch.io/dummy-warfare", "caf\u00e9/dummy-warfare"),
+        ("https://CAF\u00c9.itch.io/dummy-warfare", "xn--caf-dma/dummy-warfare"),
         # Eleventh review: hosts Chromium accepts (an emoji, "_" in a Unicode label) were
-        # refused, and the id must stay what earlier runs saved (the address as written).
-        ("https://\U0001f3ae.itch.io/dummy-warfare", "\U0001f3ae/dummy-warfare"),
-        ("https://caf\u00e9_games.itch.io/dummy-warfare", "caf\u00e9_games/dummy-warfare"),
+        # refused.
+        ("https://\U0001f3ae.itch.io/dummy-warfare", "xn--fl8h/dummy-warfare"),
+        ("https://caf\u00e9_games.itch.io/dummy-warfare", "xn--caf_games-d4a/dummy-warfare"),
         (
             "https://smilingsnailstudios.itch.io:443/dummy-warfare",
-            "smilingsnailstudios.itch.io:443/dummy-warfare",
+            "smilingsnailstudios/dummy-warfare",
         ),
         ("https://other.itch.io\\@smilingsnailstudios.itch.io/dummy-warfare", None),
+        # Twelfth review: emoji newer than Python's Unicode data were refused for want of a
+        # bidi direction, and so was a backslash in the query or fragment, where a browser
+        # keeps it; one in the path is still refused. A right-to-left label keeps the rule.
+        ("https://\U0001fae9.itch.io/g", "xn--b39h/g"),
+        ("https://\U0001fabe.itch.io/g", "xn--219h/g"),
+        ("https://studio.itch.io/g?q=a\\b", "studio/g"),
+        ("https://studio.itch.io/g#tab\\one", "studio/g"),
+        ("https://studio.itch.io/g\\h", None),
+        ("https://\u05d0\u05d1.itch.io/g", "xn--4dbc/g"),
+        ("https://a\u05d0.itch.io/g", None),
     ],
 )
 def test_a_game_host_is_a_valid_name_or_address(link, source_id):
@@ -592,3 +629,24 @@ def test_a_game_host_is_a_valid_name_or_address(link, source_id):
     assert result.status == "success", result.errors
     (game,) = result.products
     assert (game.product_url, game.source_id) == (link, source_id)
+
+
+@pytest.mark.parametrize(
+    "spellings",
+    [
+        (
+            "https://caf\u00e9.itch.io/g",
+            "https://xn--caf-dma.itch.io/g",
+            "https://CAF\u00c9.itch.io/g",
+        ),
+        ("https://studio.itch.io:443/g", "https://studio.itch.io/g", "http://studio.itch.io:80/g"),
+        ("https://studio\u3002itch.io/g", "https://studio.itch.io./g", "https://STUDIO.itch.io/g"),
+        ("https://name:@studio.itch.io/g", "https://studio.itch.io/g"),
+    ],
+)
+def test_every_spelling_of_one_game_has_one_id(spellings):
+    """Twelfth review: a feed that wrote one game's host as "caf\u00e9" one day and as
+    "xn--caf-dma" the next (or with ":443", or "\u3002" between labels) made it two games:
+    one new, one missing."""
+    ids = {itch_source_id(url) for url in spellings}
+    assert len(ids) == 1 and None not in ids, ids

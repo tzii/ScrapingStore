@@ -54,16 +54,23 @@ def _text(item: ET.Element, tag: str) -> Optional[str]:
 
 
 def itch_source_id(game_url: str) -> Optional[str]:
-    """Stable id from a game URL: https://creator.itch.io/slug -> creator/slug. The address
-    is kept as written (in lower case), so a game keeps the id earlier runs saved it under;
-    only the root's trailing dot is dropped ("creator.itch.io." and "creator.itch.io\u3002"
-    are "creator.itch.io")."""
-    parts = urlsplit(game_url)
-    netloc = parts.netloc.translate(_IDNA_DOTS).lower()
-    host = re.sub(r"\.(?=:\d*$|$)", "", netloc, count=1)
+    """Stable id from a game URL: https://creator.itch.io/slug -> creator/slug. The host is
+    read as a browser resolves it (_canonical_host), so every spelling of one host gives one
+    id: "creator.itch.io.", "creator.itch.io\u3002", "CREATOR.itch.io", or a Unicode name
+    and its xn-- form ("caf\u00e9" is "xn--caf-dma"). A port is kept only when it is not the
+    scheme's default, and a user name is no part of the id."""
+    try:
+        parts = urlsplit(game_url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    host = _canonical_host(host) if host else None
     path = parts.path.strip("/")
     if not host or not path:
         return None
+    host = f"[{host}]" if ":" in host else host
+    if port is not None and port != _DEFAULT_PORTS.get(parts.scheme.lower()):
+        host = f"{host}:{port}"
     if host.endswith(".itch.io") and host != "www.itch.io":
         return f"{host[: -len('.itch.io')]}/{path}"
     return f"{host}/{path}"
@@ -127,22 +134,68 @@ _NUMERIC_LABEL = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)")
 # The full stops IDNA reads as label separators.
 _IDNA_DOTS = str.maketrans(dict.fromkeys("\u3002\uff0e\uff61", "."))
 _DEFAULT_PORTS = {"http": 80, "https": 443}
-# A page as a browser compares addresses: scheme, user name, host, port, path and query.
+# A page as a browser compares addresses: scheme, credentials, host, port, path and query.
 _PageKey = Tuple[str, str, str, int, str, str]
+# The blocks whose unassigned code points are right-to-left (DerivedBidiClass.txt), so a
+# letter newer than Python's Unicode data in one of them still calls for the bidi rule.
+_RTL_BLOCKS = (
+    (0x0590, 0x08FF),
+    (0xFB1D, 0xFDFF),
+    (0xFE70, 0xFEFF),
+    (0x10800, 0x10FFF),
+    (0x1E800, 0x1EFFF),
+)
+# What a browser percent-encodes in a user name or password (the URL Standard's userinfo
+# set), besides controls, spaces and every code point above U+007E.
+_USERINFO_ENCODED = frozenset('"#<>?`{}/:;=@[\\]^|')
+
+
+def _is_right_to_left(char: str) -> bool:
+    direction = unicodedata.bidirectional(char)
+    if direction:
+        return direction in ("R", "AL", "AN")
+    return any(low <= ord(char) <= high for low, high in _RTL_BLOCKS)
+
+
+def _credentials(netloc: str) -> Optional[str]:
+    """The user name and password of an address as a browser writes them back, or None if
+    they cannot be written: percent-encoded, and without an empty password, so "name:@" is
+    "name", "caf\u00e9" is "caf%C3%A9" and ":@" is nothing at all."""
+    userinfo, at, _ = netloc.rpartition("@")
+    if not at:
+        return ""
+
+    def encode(part: str) -> str:
+        return "".join(
+            "".join(f"%{byte:02X}" for byte in char.encode("utf-8"))
+            if char in _USERINFO_ENCODED or not "!" <= char <= "~"
+            else char
+            for char in part
+        )
+
+    username, _, password = userinfo.partition(":")
+    try:
+        username, password = encode(username), encode(password)
+    except UnicodeEncodeError:  # a lone surrogate
+        return None
+    return f"{username}:{password}" if password else username
 
 
 def _a_label(label: str) -> Optional[str]:
     """A mapped Unicode label's ASCII (xn--) form, checked as Chromium checks it (UTS #46
     with CheckJoiners and CheckBidi, without CheckHyphens or the STD3 rules), or None. So
     "\U0001f3ae" and "caf\u00e9_games" are accepted, while a joiner out of place
-    ("a\u200db") or a label that begins with a combining mark is refused."""
+    ("a\u200db") or a label that begins with a combining mark is refused. The bidi rule
+    applies to a label with a right-to-left letter in it, as in Chromium, so an emoji newer
+    than Python's Unicode data ("\U0001fae9") is not refused for want of a direction."""
     if label.startswith("xn--") or unicodedata.category(label[0]).startswith("M"):
         return None
     try:
         for position, char in enumerate(label):
             if char in "\u200c\u200d" and not idna.valid_contextj(label, position):
                 return None
-        idna.check_bidi(label)
+        if any(_is_right_to_left(char) for char in label):
+            idna.check_bidi(label)
         return "xn--" + label.encode("punycode").decode("ascii")
     except (UnicodeError, ValueError):  # idna.IDNAError included
         return None
@@ -192,12 +245,16 @@ def _canonical_host(host: str) -> Optional[str]:
 def _page_key(text: str) -> Optional[_PageKey]:
     """The page an http(s) address names, as a browser would compare it, or None when it is
     no address a browser could open: it needs a valid host (_canonical_host), a port that is
-    a number in range if one is given, and no spaces or backslashes (a browser reads "\\"
-    in an http address as "/", so "https://a.itch.io\\@b.itch.io/" is on a.itch.io).
-    "https://:443/game" and "https://bad host/game" are not addresses;
-    "https://caf\u00e9.itch.io/g" and "https://xn--caf-dma.itch.io./g" name one page, while
-    a port written out (":0") or a user name makes another."""
-    if "\\" in text or any(char.isspace() for char in text):
+    a number in range if one is given, no spaces, and no backslash before the query or
+    fragment (a browser reads "\\" there as "/", so "https://a.itch.io\\@b.itch.io/" is on
+    a.itch.io; in "?q=a\\b" it is kept as written). "https://:443/game" and
+    "https://bad host/game" are not addresses; "https://caf\u00e9.itch.io/g" and
+    "https://xn--caf-dma.itch.io./g" name one page, and so do "https://name:@h/g" and
+    "https://name@h/g" (credentials compare as a browser writes them back), while a port
+    written out (":0") or another user name makes another."""
+    if "\\" in re.split(r"[?#]", text, maxsplit=1)[0]:
+        return None
+    if any(char.isspace() for char in text):
         return None
     try:
         parts = urlsplit(text)
@@ -211,8 +268,10 @@ def _page_key(text: str) -> Optional[_PageKey]:
     if canonical is None:
         return None
     port = port if port is not None else _DEFAULT_PORTS[scheme]
-    userinfo = parts.netloc.rpartition("@")[0]
-    return (scheme, userinfo, canonical, port, parts.path or "/", parts.query)
+    credentials = _credentials(parts.netloc)
+    if credentials is None:
+        return None
+    return (scheme, credentials, canonical, port, parts.path or "/", parts.query)
 
 
 def _is_web_url(text: str) -> bool:
