@@ -148,7 +148,8 @@ _RESTOCK_ALERT = re.compile(
 # direction: "left" right after "the", "on", "to" or another word that can only lead to a
 # direction, or after one of those and a position such as "top"). A word that may name the
 # product ("tank top left", "red bottom left") keeps the count, so the text is Unknown
-# rather than read one way.
+# rather than read one way. A number that labels an image ("image 2 is top left", "photo 3
+# upper left") counts nothing. Sentences are matched with single spaces between words.
 _TIME_WORD = (
     r"(?:days?|d|hours?|hrs?|h|minutes?|mins?|seconds?|secs?|weeks?|wks?|months?|mos?"
     r"|years?|yrs?|nights?)"
@@ -156,9 +157,37 @@ _TIME_WORD = (
 _DIRECTION_WORD = r"(?:the|your|my|our|their|his|her|its|to|on|at|far)"
 _POSITION_WORD = r"(?:top|bottom|upper|lower|middle|center|centre|far)"
 _WORD = rf"(?!{_TIME_WORD}\b)[a-z]+\s+"
+_IMAGE_WORDS = (
+    "image",
+    "photo",
+    "photograph",
+    "picture",
+    "pic",
+    "figure",
+    "fig",
+    "slide",
+    "thumbnail",
+    "view",
+    "video",
+    "frame",
+    "illustration",
+    "diagram",
+)
+# Fixed-width lookbehinds (Python's re allows no other kind): not right after "image " or
+# "image #", singular or plural. They are tried only where a quantity starts, so a long
+# text is still read quickly.
+_NOT_AN_IMAGE_NUMBER = "".join(
+    rf"(?<!\b{word}{plural} {mark})"
+    for word in _IMAGE_WORDS
+    for plural in ("", "s")
+    for mark in ("", "#")
+)
+_QUANTITY = (
+    r"(?:\d+|oddnumber|zero|none|no|nothing|one|two|three|four|five|six|seven|eight|nine"
+    r"|ten|few|several|some|any)"
+)
 _QUANTITY_LEFT = (
-    r"\b(?:\d+|oddnumber|zero|none|no|nothing|one|two|three|four|five|six|seven|eight|nine"
-    rf"|ten|few|several|some|any)\s+(?:(?:{_WORD}){{0,2}}remaining"
+    rf"\b(?={_QUANTITY}\s){_NOT_AN_IMAGE_NUMBER}{_QUANTITY}\s+(?:(?:{_WORD}){{0,2}}remaining"
     rf"|(?:(?!{_DIRECTION_WORD}\s+{_POSITION_WORD}\b)(?:{_WORD})?(?!{_DIRECTION_WORD}\b){_WORD})?"
     r"left)\b"
 )
