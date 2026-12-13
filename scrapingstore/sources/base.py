@@ -141,30 +141,46 @@ _RESTOCK_ALERT = re.compile(
     r"(?:(?:it|this(?:\s+item)?)\s+is\s+|it['\u2019]s\s+)?"
     r"(?:back\s+in[\s-]?stock|in[\s-]?stock|available(?:\s+again)?|restocked)"
 )
-# Words that make a sentence about stock (what is left too: "Only 0 left", "Only zero
-# left"). One that is none of the forms above is unclear.
-_STOCK_WORDS = re.compile(
-    r"stock|sold[\s-]?out|availab|pre-?order|back-?order|notify|\b(?:left|remaining)\b"
+# A count of what is left: "Only 0 left", "Only zero left", "None left", "2 units remaining"
+# (not "the image on the left" or "2 days remaining").
+_QUANTITY_LEFT = (
+    r"\b(?:\d+|oddnumber|zero|none|no|nothing|one|two|three|four|five|six|seven|eight|nine"
+    r"|ten|few|several|some|any)\s+(?:(?:more|items?|units?|copies|pieces?)\s+)?"
+    r"(?:left|remaining)\b"
 )
-# A count with a sign ("-1 in stock", "+3 in stock") is no count of what is in stock: the
-# sign is checked before the punctuation around a sentence is trimmed away.
-_SIGNED_NUMBER = re.compile(r"^[\W_]*?[-+\u00b1\u2010-\u2015\u2212]\s*\d")
-# A point between digits is a decimal ("0.5 in stock"), not the end of a sentence.
-_DECIMAL_POINT = re.compile(r"(?<=\d)\.(?=\d)")
-_QUESTION = re.compile(r"[?\u037e\u061f\u203d\u2e2e]")
+# Words that make a sentence about stock. One that is none of the forms above is unclear.
+_STOCK_WORDS = re.compile(
+    rf"stock|sold[\s-]?out|availab|pre-?order|back-?order|notify|{_QUANTITY_LEFT}"
+)
+# A number with a sign, or with a point or comma before a digit ("-1", "+3", ".5", "0.5",
+# "-.5", "1,000"), is no count of what is in stock. Each is read as the word "oddnumber",
+# which no stock statement accepts, so neither the sign nor the point is lost with the
+# punctuation around a sentence.
+_ODD_NUMBER = re.compile(r"[-+\u00b1\u2010-\u2015\u2212]\s*[.,]?\d[\d.,]*|\d*[.,]\d[\d.,]*")
+# Question marks NFKC does not fold into "?" (it turns the Greek one into ";"), and the
+# inverted ones that open a question.
+_QUESTION_FORMS = str.maketrans(
+    {
+        **dict.fromkeys(
+            "\u037e\u055e\u061f\u1367\u1945\u203d\u2753\u2754\u2cfa\u2cfb\u2e2e\u2e54"
+            "\ua60f\ua6f7\U00011143\U0001f679\U0001f67a\U0001f67b\U0001fbc4\U000e003f",
+            "?",
+        ),
+        **dict.fromkeys("\u2e18\U0001e95f", "\u00bf"),
+    }
+)
 _SCHEMA_URL = re.compile(r"(?:https?://)?(?:www\.)?schema\.org/")
 _LABEL = re.compile(r"^(?:availability|stock\s+status|stock|status)\b\s*:?\s*")
-# Each sentence with the punctuation that ends it: a question ("Out of stock?") states
-# nothing.
-_SENTENCE = re.compile(
-    r"([^.;!?|\n\u2022\u00b7\u037e\u061f\u203d\u2e2e]*)([.;!?|\n\u2022\u00b7\u037e\u061f\u203d\u2e2e]*)"
-)
+# Each sentence with the punctuation that ends it: a question ("Out of stock?", or one that
+# opens with "\u00bf") states nothing.
+_SENTENCE = re.compile(r"([^.;!?|\n\u2022\u00b7]*)([.;!?|\n\u2022\u00b7]*)")
 
 
 def _plain_text(text: str) -> str:
-    """The text with compatibility forms folded (NFKC: "\uff13" is "3", "\uff1f" is "?") and
-    every decimal digit written in ASCII, so each form of a statement reads alike."""
-    folded = unicodedata.normalize("NFKC", text)
+    """The text with every question mark written "?", compatibility forms folded (NFKC:
+    "\uff13" is "3", "\uff1f" is "?") and every decimal digit written in ASCII, so each form
+    of a statement reads alike."""
+    folded = unicodedata.normalize("NFKC", text.translate(_QUESTION_FORMS))
     return re.sub(r"\d", lambda m: str(unicodedata.decimal(m.group(0))), folded)
 
 
@@ -176,8 +192,8 @@ def availability_signal(text: str) -> Tuple[str, Optional[str]]:
     stock", "Sold out", "Not in stock", or the schema.org values InStock, OutOfStock and
     SoldOut. A sentence that talks about stock in any other way ("In stock soon", "Back in
     stock Monday", "May be in stock", "Notify me if out of stock", "No longer out of
-    stock", "Out of stock?", "0 in stock", "Only 0 left", "-1 in stock", "0.5 in stock")
-    makes the whole text Unknown, as do statements that disagree. Text is read in its plain
+    stock", "Out of stock?", "0 in stock", "Only 0 left", "-1 in stock", ".5 in stock",
+    "Only zero left") makes the whole text Unknown, as do statements that disagree. Text is read in its plain
     form: fullwidth or other script digits and punctuation count as their ASCII forms.
     Purchase buttons
     ("Add to Basket") are not evidence of stock: stores show them on every card, in stock or
@@ -185,16 +201,16 @@ def availability_signal(text: str) -> Tuple[str, Optional[str]]:
     statement and contradicts an in-stock one.
     """
     lower = PURCHASE_PHRASE.sub(".", _SCHEMA_URL.sub("", _plain_text(text).casefold()))
-    lower = _DECIMAL_POINT.sub(",", lower)
+    lower = _ODD_NUMBER.sub(" oddnumber ", lower)
     found: set[str] = set()
     unclear = False
     for sentence, ending in _SENTENCE.findall(lower):
+        question = "?" in ending or "\u00bf" in sentence
         sentence = " ".join(sentence.split())
-        signed = bool(_SIGNED_NUMBER.match(sentence))
         sentence = _LABEL.sub("", re.sub(r"^[\W_]+|[\W_]+$", "", sentence))
         if not sentence:
             continue
-        if _QUESTION.search(ending) or signed:
+        if question:
             unclear = unclear or bool(_STOCK_WORDS.search(sentence))
         elif _IN_STOCK_STATEMENT.fullmatch(sentence):
             found.add("In Stock")
