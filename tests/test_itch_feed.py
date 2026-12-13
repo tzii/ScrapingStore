@@ -564,6 +564,14 @@ def test_the_game_url_is_a_web_address_from_the_link_or_a_permalink_guid(guid, l
         ("https://name@h.itch.io/g", "https://name:pw@h.itch.io/g", False),
         ("https://name@h.itch.io/g", "https://h.itch.io/g", False),
         ("https://caf%c3%a9@h.itch.io/g", "https://caf\u00e9@h.itch.io/g", False),
+        # Thirteenth review: a bracket in the user name or password is written "%5B" or
+        # "%5D" by a browser, while Python's urlsplit refused the address.
+        ("https://user%5B1%5D@h.itch.io/g", "https://user[1]@h.itch.io/g", True),
+        ("https://u:pass%5B1%5D@h.itch.io/g", "https://u:pass[1]@h.itch.io/g", True),
+        ("https://u%5B@h.itch.io/g", "https://u[@h.itch.io/g", True),
+        ("https://u%5D@h.itch.io/g", "https://u]@h.itch.io/g", True),
+        ("https://u%5B@h.itch.io/g", "https://v[@h.itch.io/g", False),
+        ("https://u@[::1]/g", "https://u@[0:0::1]/g", True),
     ],
 )
 def test_credentials_compare_as_a_browser_writes_them_back(guid, link, same_page):
@@ -642,6 +650,7 @@ def test_a_game_host_is_a_valid_name_or_address(link, source_id):
         ("https://studio.itch.io:443/g", "https://studio.itch.io/g", "http://studio.itch.io:80/g"),
         ("https://studio\u3002itch.io/g", "https://studio.itch.io./g", "https://STUDIO.itch.io/g"),
         ("https://name:@studio.itch.io/g", "https://studio.itch.io/g"),
+        ("https://user[1]@studio.itch.io/g", "https://studio.itch.io/g"),
     ],
 )
 def test_every_spelling_of_one_game_has_one_id(spellings):

@@ -60,7 +60,7 @@ def itch_source_id(game_url: str) -> Optional[str]:
     and its xn-- form ("caf\u00e9" is "xn--caf-dma"). A port is kept only when it is not the
     scheme's default, and a user name is no part of the id."""
     try:
-        parts = urlsplit(game_url)
+        parts = urlsplit(_split_credentials(game_url)[0])
         host, port = parts.hostname, parts.port
     except ValueError:
         return None
@@ -155,6 +155,21 @@ def _is_right_to_left(char: str) -> bool:
     if direction:
         return direction in ("R", "AL", "AN")
     return any(low <= ord(char) <= high for low, high in _RTL_BLOCKS)
+
+
+_AUTHORITY = re.compile(r"([^:/?#]+://)([^/?#]*)(.*)", re.DOTALL)
+
+
+def _split_credentials(url: str) -> Tuple[str, str]:
+    """The address without its user name and password, and its authority as written.
+    Python's urlsplit checks brackets across the whole authority, so it refuses
+    "https://user[1]@host/", which a browser reads (writing the user name "user%5B1%5D");
+    only the host's brackets (an IPv6 address) are left for it to check."""
+    match = _AUTHORITY.fullmatch(url)
+    if match is None:
+        return url, ""
+    start, authority, rest = match.groups()
+    return start + authority.rpartition("@")[2] + rest, authority
 
 
 def _credentials(netloc: str) -> Optional[str]:
@@ -256,8 +271,9 @@ def _page_key(text: str) -> Optional[_PageKey]:
         return None
     if any(char.isspace() for char in text):
         return None
+    address, authority = _split_credentials(text)
     try:
-        parts = urlsplit(text)
+        parts = urlsplit(address)
         host, port = parts.hostname, parts.port
     except ValueError:  # a port that is not a number in range, or a malformed host
         return None
@@ -268,7 +284,7 @@ def _page_key(text: str) -> Optional[_PageKey]:
     if canonical is None:
         return None
     port = port if port is not None else _DEFAULT_PORTS[scheme]
-    credentials = _credentials(parts.netloc)
+    credentials = _credentials(authority)
     if credentials is None:
         return None
     return (scheme, credentials, canonical, port, parts.path or "/", parts.query)
