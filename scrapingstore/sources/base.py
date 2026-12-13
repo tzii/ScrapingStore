@@ -113,52 +113,75 @@ PURCHASE_BUTTON_TEXT = re.compile(rf"^(?:\s*(?:{_PURCHASE_PHRASE})\s*)+$", re.IG
 PURCHASE_PHRASE = re.compile(rf"\b(?:{_PURCHASE_PHRASE})\b", re.IGNORECASE)
 
 
-# "When back in stock", "in stock soon", "in stock tomorrow", "Preorder - back in stock next
-# week": these say when an item might be in stock, not that it is now.
-_CONDITIONAL_STOCK = re.compile(
-    r"\b(?:when|once|until|till|if|unless|will|would|expected|expecting|notify|alert|email|due"
-    r"|pre-?order(?:ed|s)?|back-?order(?:ed|s)?|coming|awaiting)\b[^.;!?|]*?\bin[\s-]?stock\b"
-    r"|\bin[\s-]?stock\s+(?:soon|again|shortly|later|tomorrow|next|by|after|from|on|within"
-    r"|around|early|late|this|in\s+\d)\b"
+# A stock statement counts only when a whole sentence of it is one of these plain,
+# present-tense forms. Anything else that talks about stock ("Back in stock Monday",
+# "Notify me if out of stock", "May be in stock", "No longer out of stock") is not a clear
+# statement of stock now, and makes the text Unknown. A list of what to accept stays
+# correct as stores find new ways to hedge; a list of hedges to reject never did.
+_SUBJECT = r"(?:(?:(?:this\s+)?(?:item|product)|it)\s+is\s+|it['\u2019]s\s+|is\s+)?"
+_IN_STOCK_STATEMENT = re.compile(
+    rf"{_SUBJECT}(?:(?:currently|now)\s+)?(?:back\s+)?in[\s-]?stock(?:\s+now)?"
+    r"(?:\s*\(?\d+\s+available\)?)?"
+    r"|only\s+\d+\s+left(?:\s+in[\s-]?stock)?"
+    r"|\d+\s+(?:left\s+)?in[\s-]?stock"
 )
-# "No longer out of stock", "not sold out": a negated negative is not a clear statement.
-_NEGATED_OUT = re.compile(
-    r"(?:\b(?:not|no|never)\b|n['\u2019]t\b)(?:\s+\w+){0,2}?\s+"
-    r"(?:out[\s-]of[\s-]stock|outofstock|sold[\s-]out|unavailable)\b"
+_OUT_OF_STOCK_STATEMENT = re.compile(
+    rf"{_SUBJECT}(?:(?:currently|temporarily|now)\s+)?"
+    r"(?:out[\s-]?of[\s-]?stock|sold[\s-]?out|unavailable)"
+    r"|(?:(?:is\s+)?not|isn['\u2019]t|no\s+longer)(?:\s+currently)?\s+in[\s-]?stock"
 )
-# "Not in stock", "no longer in stock", "not currently in stock", "isn't in stock".
-_NEGATED_STOCK = re.compile(
-    r"(?:\b(?:not|no|never)\b|n['\u2019]t\b)(?:\s+\w+){0,2}?\s+in[\s-]?stock\b"
+# "Notify me when back in stock" is offered beside items that are out of stock: it agrees
+# with an out-of-stock statement and contradicts an in-stock one, but says nothing alone.
+_RESTOCK_ALERT = re.compile(
+    r"(?:notify|email|alert|tell|let)\s+me\s+(?:know\s+)?when\s+"
+    r"(?:(?:it|this(?:\s+item)?)\s+is\s+|it['\u2019]s\s+)?"
+    r"(?:back\s+in[\s-]?stock|in[\s-]?stock|available(?:\s+again)?|restocked)"
 )
-_OUT_OF_STOCK = re.compile(r"\b(?:out[\s-]of[\s-]stock|outofstock|unavailable|sold[\s-]out)\b")
-_IN_STOCK = re.compile(r"\bin[\s-]?stock\b")
+# Words that make a sentence about stock. One that is none of the forms above is unclear.
+_STOCK_WORDS = re.compile(r"stock|sold[\s-]?out|availab|pre-?order|back-?order|notify")
+_SCHEMA_URL = re.compile(r"(?:https?://)?(?:www\.)?schema\.org/")
+_LABEL = re.compile(r"^(?:availability|stock\s+status|stock|status)\b\s*:?\s*")
+_SENTENCE_BREAK = re.compile(r"[.;!?|\n\u2022\u00b7]+")
 
 
 def availability_signal(text: str) -> Tuple[str, Optional[str]]:
-    """Classify explicit availability text while flagging contradictions explicitly.
+    """Classify availability text, accepting only plain statements of stock now.
 
-    Purchase buttons ("Add to Basket") are not evidence of stock: stores show them on
-    every card, in stock or not, so they never count as a positive signal. Negated
-    phrases ("no longer in stock") count as out of stock, and conditional ones ("notify me
-    when back in stock", "in stock soon") are not evidence that the item is in stock now.
+    The text is read sentence by sentence. A sentence counts only when it is a plain,
+    present-tense statement: "In stock", "Only 3 left in stock", "Back in stock!", "Out of
+    stock", "Sold out", "Not in stock", or the schema.org values InStock, OutOfStock and
+    SoldOut. A sentence that talks about stock in any other way ("In stock soon", "Back in
+    stock Monday", "May be in stock", "Notify me if out of stock", "No longer out of
+    stock") makes the whole text Unknown, as do statements that disagree. Purchase buttons
+    ("Add to Basket") are not evidence of stock: stores show them on every card, in stock or
+    not, so they are left out. "Notify me when back in stock" supports an out-of-stock
+    statement and contradicts an in-stock one.
     """
-    lower = text.casefold()
-    if _NEGATED_OUT.search(lower):
-        return "Unknown", "availability text negates an out-of-stock statement"
-    conditional = bool(_CONDITIONAL_STOCK.search(lower))
-    remaining = _CONDITIONAL_STOCK.sub(" ", lower)
-    negative = bool(_NEGATED_STOCK.search(remaining) or _OUT_OF_STOCK.search(remaining))
-    remaining = _OUT_OF_STOCK.sub(" ", _NEGATED_STOCK.sub(" ", remaining))
-    positive = bool(_IN_STOCK.search(remaining))
-    if positive and negative:
+    lower = PURCHASE_PHRASE.sub(".", _SCHEMA_URL.sub("", text.casefold()))
+    found: set[str] = set()
+    unclear = False
+    for sentence in _SENTENCE_BREAK.split(lower):
+        sentence = " ".join(sentence.split())
+        sentence = _LABEL.sub("", re.sub(r"^[\W_]+|[\W_]+$", "", sentence))
+        if not sentence:
+            continue
+        if _IN_STOCK_STATEMENT.fullmatch(sentence):
+            found.add("In Stock")
+        elif _OUT_OF_STOCK_STATEMENT.fullmatch(sentence):
+            found.add("Out of Stock")
+        elif _RESTOCK_ALERT.fullmatch(sentence):
+            found.add("alert")
+        elif _STOCK_WORDS.search(sentence):
+            unclear = True
+    if {"In Stock", "Out of Stock"} <= found or {"In Stock", "alert"} <= found:
         return "Unknown", "conflicting availability signals"
-    if negative:
+    if unclear:
+        return "Unknown", "availability text is not a plain statement of stock now"
+    if "Out of Stock" in found:
         return "Out of Stock", None
-    if positive and conditional:
-        return "Unknown", "conflicting availability signals"
-    if positive:
+    if "In Stock" in found:
         return "In Stock", None
-    if conditional:
+    if found:
         return "Unknown", "availability text only says when it may be in stock"
     return "Unknown", "no explicit availability signal"
 

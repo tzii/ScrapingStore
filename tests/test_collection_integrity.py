@@ -81,6 +81,20 @@ def test_price_contract(raw, expected, status):
         ("No longer out of stock", "Unknown"),
         ("Not sold out", "Unknown"),
         ("Back in stock!", "In Stock"),
+        # Seventh review: only plain statements of stock now count; any other sentence about
+        # stock makes the text Unknown, whichever way it leans.
+        ("Back in stock Monday", "Unknown"),
+        ("Notify me if out of stock", "Unknown"),
+        ("May be in stock", "Unknown"),
+        ("Likely in stock", "Unknown"),
+        ("Usually out of stock", "Unknown"),
+        ("PreOrder", "Unknown"),
+        ("In stock (22 available)", "In Stock"),
+        ("Availability: In stock", "In Stock"),
+        ("Item is currently out of stock", "Out of Stock"),
+        ("https://schema.org/InStock", "In Stock"),
+        ("OutOfStock", "Out of Stock"),
+        ("In stock Add to basket", "In Stock"),
     ],
 )
 def test_availability_conflicts(raw, expected):
