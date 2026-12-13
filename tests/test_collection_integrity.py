@@ -191,6 +191,11 @@ def test_price_contract(raw, expected, status):
         ("Out of stock. Picture #2 is left of the title.", "Out of Stock"),
         ("In stock. Image#2 is left of center.", "In Stock"),
         ("Out of stock. Photos 3 are left of the title.", "Out of Stock"),
+        # Seventeenth review: "is" or "are" alone made a count of frames a direction.
+        ("In stock. Of the original frames 0 are left.", "Unknown"),
+        ("Out of stock. Of the ten picture frames three are left for sale.", "Unknown"),
+        ("Out of stock. Of the original frames one is left.", "Unknown"),
+        ("In stock. Image 2 is on the left.", "In Stock"),
     ],
 )
 def test_availability_conflicts(raw, expected):
@@ -214,6 +219,8 @@ def test_a_long_run_of_digits_is_read_in_linear_time():
         "In stock. Image" + " " * 64_000 + "2 units left.",
         "In stock. Image #" + " " * 64_000 + "x",
         "In stock. " + "image " * 16_000,
+        "In stock. Image 2 is" + " " * 64_000 + "left of center.",
+        "In stock. Image 2 are" + " " * 64_000 + "left.",
     ):
         start = time.perf_counter()
         availability_signal(text)
