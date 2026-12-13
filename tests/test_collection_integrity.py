@@ -159,6 +159,14 @@ def test_price_contract(raw, expected, status):
         ("Only 0..5 in stock", "Unknown"),
         ("Only 1,,5 left", "Unknown"),
         ("Price $9.99.. In stock.", "In Stock"),
+        # Thirteenth review: "top" names the product in "tank top", so the count stands.
+        ("Out of stock. Only 1 tank top left.", "Unknown"),
+        ("In stock. No tank top left.", "Unknown"),
+        ("Out of stock. Only one red top left.", "Unknown"),
+        ("In stock. 2 bikini bottom left.", "Unknown"),
+        ("In stock. Image 2 at the top left.", "In Stock"),
+        ("Out of stock. Picture 2 at top left.", "Out of Stock"),
+        ("Out of stock. Only 1 on sale left.", "Unknown"),
     ],
 )
 def test_availability_conflicts(raw, expected):
