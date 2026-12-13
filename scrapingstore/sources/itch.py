@@ -53,7 +53,8 @@ def _text(item: ET.Element, tag: str) -> Optional[str]:
 def itch_source_id(game_url: str) -> Optional[str]:
     """Stable id from a game URL: https://creator.itch.io/slug -> creator/slug."""
     parts = urlsplit(game_url)
-    host = parts.netloc.lower()
+    # "creator.itch.io." is the same host as "creator.itch.io": one trailing dot is dropped.
+    host = re.sub(r"\.(?=:\d*$|$)", "", parts.netloc.lower(), count=1)
     path = parts.path.strip("/")
     if not host or not path:
         return None
@@ -115,12 +116,15 @@ def feed_price(price_raw: Optional[str], currency: str) -> ParsedPrice:
 
 _HOST_LABEL = r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
 _HOSTNAME = re.compile(rf"(?:{_HOST_LABEL}\.)*{_HOST_LABEL}")
+# A host whose last label is a number (decimal or 0x hex) is read as an IPv4 address.
+_NUMERIC_LABEL = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)")
 
 
 def _is_web_url(text: str) -> bool:
     """An http(s) address a browser could open: a valid host name (or IP address), a port
-    that is a number in range if one is given, and no spaces. "https://:443/game" and
-    "https://bad host/game" are not."""
+    that is a number in range if one is given, and no spaces. "https://:443/game",
+    "https://bad host/game" and "https://999.999.999.999/game" are not. A host name may be
+    written in Unicode ("caf\u00e9.itch.io", checked in its IDNA form) and end in one dot."""
     if any(char.isspace() for char in text):
         return False
     parts = urlsplit(text)
@@ -130,31 +134,50 @@ def _is_web_url(text: str) -> bool:
         host, _ = parts.hostname, parts.port
     except ValueError:  # a port that is not a number in range
         return False
+    if host and host.endswith("."):
+        host = host[:-1]
     if not host:
         return False
     try:
         ipaddress.ip_address(host)
         return True
     except ValueError:
-        return len(host) <= 253 and bool(_HOSTNAME.fullmatch(host))
+        pass
+    try:
+        ascii_host = host.encode("idna").decode("ascii")
+    except UnicodeError:  # an empty or overlong label, or a character IDNA refuses
+        return False
+    if _NUMERIC_LABEL.fullmatch(ascii_host.rsplit(".", 1)[-1]):
+        try:
+            ipaddress.IPv4Address(ascii_host)
+            return True
+        except ValueError:  # a number a browser would read as an invalid IPv4 address
+            return False
+    return len(ascii_host) <= 253 and bool(_HOSTNAME.fullmatch(ascii_host))
 
 
 def game_url(item: ET.Element) -> str:
     """The game's page: the item's <link>, or its <guid> when that is a permalink. A guid
-    marked isPermaLink="false" (or not a web address) is an opaque id, not a page. Every
-    <link> must be a web address, and every link and permalink guid must name the same page;
-    otherwise, or with no page named at all, the item is unusable."""
+    marked isPermaLink="false" is an opaque id, not a page, and so is an unmarked guid that
+    is not written as a web address. Every <link>, every guid marked isPermaLink="true" and
+    every unmarked guid written as an http(s) address must be a valid web address, and they
+    must all name the same page; otherwise, or with no page named at all, the item is
+    unusable."""
     links = [(element.text or "").strip() for element in item.findall("link")]
-    links = [link for link in links if link]
     for link in links:
         if not _is_web_url(link):
             raise ValueError(f"link {link!r} is not a web address")
-    guids = [
-        (element.text or "").strip()
-        for element in item.findall("guid")
-        if (element.get("isPermaLink") or "").lower() != "false"
-    ]
-    urls = list(dict.fromkeys(links + [g for g in guids if g and _is_web_url(g)]))
+    permalinks = []
+    for element in item.findall("guid"):
+        guid = (element.text or "").strip()
+        marked = (element.get("isPermaLink") or "").strip().lower()
+        if marked == "false":
+            continue
+        if marked == "true" or re.match(r"https?:", guid, re.IGNORECASE):
+            if not _is_web_url(guid):
+                raise ValueError(f"permalink guid {guid!r} is not a web address")
+            permalinks.append(guid)
+    urls = list(dict.fromkeys(links + permalinks))
     if not urls:
         raise ValueError("no game page: neither guid nor link is a web address")
     if len(urls) > 1:

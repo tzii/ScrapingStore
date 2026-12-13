@@ -481,6 +481,28 @@ def _one_item(guid: str, link: Optional[str]) -> bytes:
             "https://smilingsnailstudios.itch.io/dummy-warfare",
             "https://smilingsnailstudios.itch.io/dummy-warfare",
         ),
+        # Ninth review: an empty second <link>, and a guid marked as a permalink (or written
+        # as an http address) that is not a valid one, make the item unusable too.
+        (
+            '<guid isPermaLink="false">itch-game-123</guid>',
+            "https://smilingsnailstudios.itch.io/dummy-warfare</link><link>",
+            None,
+        ),
+        (
+            '<guid isPermaLink="true">https://bad host/game</guid>',
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+            None,
+        ),
+        (
+            '<guid isPermaLink="true">itch-game-123</guid>',
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+            None,
+        ),
+        (
+            "<guid>https://bad host/game</guid>",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+            None,
+        ),
     ],
 )
 def test_the_game_url_is_a_web_address_from_the_link_or_a_permalink_guid(guid, link, url):
@@ -494,3 +516,29 @@ def test_the_game_url_is_a_web_address_from_the_link_or_a_permalink_guid(guid, l
     (game,) = result.products
     assert game.product_url == url
     assert game.source_id == "smilingsnailstudios/dummy-warfare"
+
+
+@pytest.mark.parametrize(
+    ("link", "source_id"),
+    [
+        # Ninth review: an IPv4 address out of range was accepted as a host, while a host
+        # written in Unicode, or ending in a dot, was refused.
+        ("https://999.999.999.999/game", None),
+        ("https://games.256/game", None),
+        ("https://0x7f.0.0.1/game", None),
+        ("https://smilingsnailstudios.itch.io../dummy-warfare", None),
+        ("https://1.2.3.4/game", "1.2.3.4/game"),
+        ("https://caf\u00e9.itch.io/dummy-warfare", "caf\u00e9/dummy-warfare"),
+        ("https://smilingsnailstudios.itch.io./dummy-warfare", "smilingsnailstudios/dummy-warfare"),
+    ],
+)
+def test_a_game_host_is_a_valid_name_or_address(link, source_id):
+    result = parse_feed(
+        _one_item('<guid isPermaLink="false">itch-game-123</guid>', link), DEFAULT_FEED_URL, 1
+    )
+    if source_id is None:
+        assert not result.products and result.rejected_cards == 1, result.errors
+        return
+    assert result.status == "success", result.errors
+    (game,) = result.products
+    assert (game.product_url, game.source_id) == (link, source_id)
