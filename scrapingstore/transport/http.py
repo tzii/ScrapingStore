@@ -109,7 +109,12 @@ class StaticScraper(BaseScraper):
         for attempt in range(1, self.max_attempts + 1):
             result.attempts = attempt
             paced = slot_claimed and attempt == 1  # the caller already waited for this one
-            if not self.remaining(deadline) or not (paced or self.pacer.wait_sync(deadline)):
+            if not self.remaining(deadline):
+                if paced:
+                    self.pacer.finished()  # the request the caller claimed is not sent
+                result.errors = ["run deadline exceeded"]
+                return result
+            if not (paced or self.pacer.wait_sync(deadline)):
                 result.errors = ["run deadline exceeded"]
                 return result
             retry_after = None

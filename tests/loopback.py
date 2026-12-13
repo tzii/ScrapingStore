@@ -58,6 +58,7 @@ class LoopbackSite:
 
 DRIP = "X-Loopback-Drip"
 SHORT = "X-Loopback-Short"
+DRIP_HEADERS = "X-Loopback-Drip-Headers"
 
 
 def serve(site: LoopbackSite) -> Iterator[LoopbackSite]:
@@ -79,13 +80,21 @@ def serve(site: LoopbackSite) -> Iterator[LoopbackSite]:
             status, headers, body = handler(self.path, count) if handler else html("", 404)
             headers = dict(headers)
             # Test-only controls, not sent: DRIP sends the body one byte every that many
-            # seconds; SHORT declares a Content-Length that many bytes longer than the body.
+            # seconds; SHORT declares a Content-Length that many bytes longer than the body;
+            # DRIP_HEADERS sends ten filler header lines that many seconds apart first.
             drip = float(headers.pop(DRIP, 0) or 0)
             short = int(headers.pop(SHORT, 0) or 0)
+            drip_headers = float(headers.pop(DRIP_HEADERS, 0) or 0)
             self.send_response(status)
             for name, value in headers.items():
                 self.send_header(name, value)
             self.send_header("Content-Length", str(len(body) + short))
+            if drip_headers:
+                self.flush_headers()
+                for index in range(10):
+                    self.wfile.write(f"X-Filler-{index}: x\r\n".encode("ascii"))
+                    self.wfile.flush()
+                    time.sleep(drip_headers)
             self.end_headers()
             if not drip:
                 self.wfile.write(body)

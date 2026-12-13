@@ -262,6 +262,10 @@ class HttpDetailFetcher:
             except _TRANSIENT_ERRORS as exc:
                 outcome.elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
                 outcome.errors = [f"{type(exc).__name__}: {exc}"]
+                late = self._left(time.monotonic())
+                if late is not None and late <= 0:  # cut off by the run deadline
+                    outcome.reason = "run deadline exceeded while the detail page was fetched"
+                    return outcome
             except requests.RequestException as exc:
                 outcome.elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
                 outcome.errors = [f"{type(exc).__name__}: {exc}"]

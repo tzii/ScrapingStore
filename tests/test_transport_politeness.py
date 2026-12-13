@@ -15,7 +15,17 @@ from scrapingstore.cli.app import app
 from scrapingstore.transport.collector import AutoScraper
 from scrapingstore.transport.http import StaticScraper
 from scrapingstore.transport.rate_limit import RequestPacer
-from tests.loopback import DRIP, SHORT, LoopbackSite, Reply, html, page_number, redirect, serve
+from tests.loopback import (
+    DRIP,
+    DRIP_HEADERS,
+    SHORT,
+    LoopbackSite,
+    Reply,
+    html,
+    page_number,
+    redirect,
+    serve,
+)
 from tests.test_collection_integrity import card_html
 
 # Server-side arrival times: allow for scheduling jitter between "request sent" and
@@ -163,8 +173,10 @@ def test_the_pacer_counts_from_the_real_start_and_respects_the_deadline(monkeypa
     monkeypatch.setattr("scrapingstore.transport.rate_limit.time", clock)
     pacer = RequestPacer(0.5)
     assert pacer.wait_sync() and clock.now == 0.0
+    pacer.finished()  # every claimed request ends with finished()
     assert pacer.wait_sync() and clock.now == pytest.approx(0.7)  # woke late
     assert pacer.next_start == pytest.approx(1.2)  # spacing counts from 0.7, not 0.5
+    pacer.finished()
     pacer.cool_down(2.0)
     assert pacer.next_start == pytest.approx(2.7)
     assert pacer.wait_sync(deadline=2.8) is False  # 2.7 + 0.2 oversleep passes 2.8
@@ -685,3 +697,112 @@ def test_a_response_whose_body_is_already_in_memory_is_used_as_it_is():
 
     response, body = get_within(Session(), "https://example.test/feed.xml", 5)
     assert (response.status_code, body) == (200, b"<rss></rss>")
+
+
+# --- Seventh review: the time limit cuts a response off wherever it is, a redirect's body
+# is never read, a redirect's Retry-After holds back the next hop, and a request owns the
+# pacer until it ends ---
+
+
+@pytest.mark.parametrize("how", ["headers", "gzip"])
+def test_a_slowly_sent_response_is_cut_off_at_the_run_timeout(site, tmp_path, monkeypatch, how):
+    """Seventh review: ten header lines, or a gzip body, sent 0.25 s apart ran 2.7 s into a
+    1 s run: the time was only checked between reads that never returned."""
+    import gzip
+    import time
+
+    def respond(path: str, count: int) -> Reply:
+        status, headers, body = listing(path, count)
+        if how == "headers":
+            return status, {**headers, DRIP_HEADERS: "0.25"}, body
+        return status, {**headers, "Content-Encoding": "gzip", DRIP: "0.25"}, gzip.compress(body)
+
+    site.routes["/products"] = respond
+    monkeypatch.setenv("RESPECT_ROBOTS", "0")
+    started = time.monotonic()
+    result = _cli_scrape(
+        site, tmp_path, monkeypatch, "--pages", "1", "--delay", "0", "--run-timeout", "1"
+    )
+    assert time.monotonic() - started < 1.0 + 0.3 + 0.5, result.output
+    assert "0 products saved" in result.output
+
+
+def test_a_redirect_s_body_is_not_waited_for_and_its_retry_after_counts(site):
+    """Seventh review: a 302 with Retry-After: 5 and a stalled body was retried 2.5 s later;
+    requests read the redirect's body before the headers were looked at."""
+    import time
+
+    def respond(path: str, count: int) -> Reply:
+        if page_number(path) == 1:
+            return 302, {"Location": "/elsewhere", "Retry-After": "1.5", DRIP: "0.5"}, b"x" * 20
+        return listing(path, count)
+
+    site.routes["/products"] = respond
+    started = time.monotonic()
+    run = _static(site, delay=0, max_attempts=2).scrape(max_pages=2)
+    assert site.paths() == ["/products", "/products?page=2"]  # a redirect is not retried
+    assert run.pages[0].errors[0].startswith("HTTP 302 redirect")
+    assert site.gaps()[0] >= 1.5 - JITTER
+    assert site.gaps()[0] < 1.5 + 1.0  # the body (10 s of drip) was not read
+    assert time.monotonic() - started < 4
+
+
+def test_a_robots_redirect_s_retry_after_holds_back_the_hop_to_another_origin(site, real_robots):
+    """Seventh review: A's robots.txt redirected to B with Retry-After: 4; B was asked 2 ms
+    later, and inside a 2 s run that should not have asked it at all."""
+    import time
+    from contextlib import contextmanager
+
+    with contextmanager(serve)(LoopbackSite()) as other:
+        other.routes["/rules"] = lambda path, count: (200, {}, b"User-agent: *\nAllow: /")
+        site.routes["/robots.txt"] = lambda path, count: (
+            302,
+            {"Location": other.url("/rules"), "Retry-After": "1"},
+            b"",
+        )
+        policy = _rate_limit.RobotsPolicy("ScrapingStore/test", timeout=5)
+        policy.pace(site.url("/products"), RequestPacer(0.05))
+        assert policy.check(site.url("/products")).allowed
+        assert other.arrivals[0].at - site.arrivals[0].at >= 1.0 - JITTER
+
+        short = _rate_limit.RobotsPolicy("ScrapingStore/test", timeout=5)
+        short.pace(site.url("/products"), RequestPacer(0.05), deadline=time.monotonic() + 0.5)
+        decision = short.check(site.url("/products"))
+        assert not decision.allowed and "run deadline exceeded" in decision.note
+        assert len(other.arrivals) == 1  # the hop that would pass the deadline was not made
+
+
+def test_a_request_owns_the_pacer_until_it_ends():
+    """Seventh review: before the browser's loop had used a pacer, a robots.txt redirect's
+    request to a new origin was still in flight when that origin's robots.txt and a script
+    started; only the starts were spaced."""
+    import asyncio
+    import threading
+    import time
+
+    pacer = RequestPacer(0)
+    assert pacer.wait_sync()  # a request in flight, claimed from this thread
+    started: List[float] = []
+    other = threading.Thread(target=lambda: started.append(pacer.wait_sync() and time.monotonic()))
+    other.start()
+
+    async def loop_request() -> float:
+        assert await pacer.acquire_async()
+        at = time.monotonic()
+        pacer.release_async()
+        return at
+
+    async def main() -> float:
+        task = asyncio.ensure_future(loop_request())
+        await asyncio.sleep(0.3)
+        assert not task.done() and not started  # neither starts while the request is out
+        ended = time.monotonic()
+        pacer.finished()
+        first = await asyncio.wait_for(task, 2)
+        assert first >= ended
+        return ended
+
+    ended = asyncio.run(main())
+    other.join(2)
+    assert started and started[0] >= ended
+    pacer.finished()
