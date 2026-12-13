@@ -122,7 +122,9 @@ def build_timeline(
                 row = rows[key] = {"key": key, "cells": [None] * n}
                 currencies[key] = set()
             price = _get(product, "price")
-            currency = _get(product, "currency") or "EUR"
+            currency = _get(product, "currency")
+            if currency is None:  # a record from before the field existed; "" stays unknown
+                currency = "EUR"
             row["cells"][index] = [
                 float(price) if price is not None else None,
                 _stock(_get(product, "availability")),

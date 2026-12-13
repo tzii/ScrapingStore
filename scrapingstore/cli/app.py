@@ -140,6 +140,21 @@ def _scope_label(template: str, history: list) -> str:
         ) from exc
 
 
+def coverage_gap(manifest: Dict[str, Any], require_pages: int = 0) -> Optional[str]:
+    """Why a run cannot stand for what its source held (None when it can): it did not
+    complete, or one of pages 1..require_pages has no products. Comparing with such a run
+    would report its missing products as gone, and their return as new."""
+    status = manifest.get("status")
+    if status not in ("complete", "degraded"):
+        return f"run {status}"
+    pages = {page.get("page"): page for page in manifest.get("pages") or []}
+    for number in range(1, require_pages + 1):
+        page = pages.get(number) or {}
+        if page.get("status") != "success" or not page.get("products"):
+            return f"page {number} has no products"
+    return None
+
+
 def _generate_pipeline_dashboard(
     db: DatabaseManager,
     dashboard_path: Optional[str] = None,
@@ -147,13 +162,33 @@ def _generate_pipeline_dashboard(
     *,
     history_runs: int = 12,
     scope: Optional[str] = None,
+    require_pages: int = 0,
 ) -> str:
-    """Write the HTML report for the catalog (with run history) or for one saved run."""
+    """Write the HTML report for the catalog (with run history) or for one saved run. The
+    history holds only runs that cover their source (coverage_gap); the scope says how many
+    were left out."""
     if run_id is None:
         products, run = db.get_catalog_snapshot()
-        history = db.get_multi_run_history(limit=history_runs)
-        options: Dict[str, Any] = {"scope": _scope_label(scope, history)} if scope else {}
-        snapshot = ReportSnapshot.from_products(products, run=run, history=history, **options)
+        fetched = db.get_multi_run_history(limit=history_runs * 2)
+        covered = [h for h in fetched if coverage_gap(h[0], require_pages) is None]
+        history = covered[-history_runs:]
+        shown_from = str(history[0][0].get("started_at")) if history else ""
+        kept = {m.get("run_id") for m, _ in history}
+        left_out = [
+            m
+            for m, _ in fetched
+            if m.get("run_id") not in kept and str(m.get("started_at")) >= shown_from
+        ]
+        if history and run is not None and run.get("run_id") not in kept:
+            run, products = history[-1]  # the latest run is left out: show the last one kept
+        label = _scope_label(scope, history) if scope else "Current stored catalog"
+        if left_out:
+            label += (
+                f" ({len(left_out)} incomplete run{'s' if len(left_out) != 1 else ''} left out:"
+                f" {coverage_gap(left_out[-1], require_pages)}"
+                f"{' and others' if len(left_out) > 1 else ''})"
+            )
+        snapshot = ReportSnapshot.from_products(products, run=run, history=history, scope=label)
     else:
         resolved = db.resolve_run_id(run_id)
         manifest = db.get_run(resolved)
@@ -899,6 +934,15 @@ def generate_report(
     output: Optional[Path] = typer.Option(
         None, "--output", help="Write the report to this file (overrides --docs)."
     ),
+    require_pages: int = typer.Option(
+        0,
+        "--require-pages",
+        min=0,
+        help=(
+            "Leave out of the history any run without products on each of pages 1..N "
+            "(runs that did not complete are always left out)."
+        ),
+    ),
     open_browser: bool = typer.Option(False, "--open", help="Open the report in your browser"),
 ):
     """Build the offline HTML report from saved data."""
@@ -911,7 +955,12 @@ def generate_report(
             output.parent.mkdir(parents=True, exist_ok=True)
             dashboard_path = str(output)
         out_dash = _generate_pipeline_dashboard(
-            db, dashboard_path, run_id, history_runs=history_runs, scope=scope
+            db,
+            dashboard_path,
+            run_id,
+            history_runs=history_runs,
+            scope=scope,
+            require_pages=require_pages,
         )
         if open_browser:
             webbrowser.open(Path(out_dash).resolve().as_uri())

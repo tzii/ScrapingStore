@@ -376,3 +376,108 @@ def test_an_unreadable_latest_price_keeps_the_earlier_currency(report_page, tmp_
         "mousemove"
     )
     expect(page.locator("#tip")).to_contain_text("19.99 USD")
+
+
+# --- Seventh review: days the daily check rejects, an index that cannot reach the latest
+# run, and an unknown currency ---
+
+
+def _save_itch_day(db, pages, started):
+    from scrapingstore.ledger.database import HISTORY_VERSION
+    from scrapingstore.sources.itch import DEFAULT_FEED_URL, parse_feed
+    from scrapingstore.sources.results import ScrapeRunResult, clean_products
+
+    run = ScrapeRunResult(
+        DEFAULT_FEED_URL,
+        len(pages),
+        "static",
+        source_name="itch",
+        started_at=datetime.fromisoformat(started),
+    )
+    for number, raw in enumerate(pages, start=1):
+        url = DEFAULT_FEED_URL + (f"?page={number}" if number > 1 else "")
+        if raw is None:  # the page could not be fetched
+            from scrapingstore.sources.results import PageResult
+
+            run.pages.append(PageResult(number, url, errors=["HTTP 404"]))
+        else:
+            run.pages.append(parse_feed(raw, url, number))
+    run.finish("page_limit")
+    products = clean_products(run.products)
+    for product in products:
+        product.last_run_id = run.run_id
+    run.accepted_products = len(products)
+    db.save_collection(
+        products, {**run.manifest(), "history_version": HISTORY_VERSION}, raw_pages=run.raw_pages
+    )
+
+
+def test_a_day_the_daily_check_rejects_is_left_out_of_the_report(report_page, tmp_path, db_manager):
+    """Seventh review: a day whose page 2 was empty (the check rejected it), then a full day,
+    read "36 new products appeared"; after a failed day, "72 new"."""
+    import re
+
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+    from tests.test_itch_feed import FIXTURES
+
+    page_1 = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
+    page_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
+    empty_2 = re.sub(rb"<item>.*?</item>", b"", page_2, flags=re.S)
+    _save_itch_day(db_manager, [None, None], "2026-12-09T07:23:00+00:00")  # failed day
+    _save_itch_day(db_manager, [page_1, page_2], "2026-12-10T07:23:00+00:00")
+    _save_itch_day(db_manager, [page_1, empty_2], "2026-12-11T07:23:00+00:00")  # rejected
+    _save_itch_day(db_manager, [page_1, page_2], "2026-12-12T07:23:00+00:00")
+    _generate_pipeline_dashboard(
+        db_manager,
+        str(tmp_path / "daily.html"),
+        history_runs=30,
+        require_pages=2,
+        scope="itch.io top sellers, {first} to {last} ({runs} runs)",
+    )
+    page = report_page
+    page.goto("https://reports.test/daily.html")
+    expect(page.locator("body")).to_contain_text(
+        "itch.io top sellers, 2026-12-10 to 2026-12-12 (2 runs) "
+        "(1 incomplete run left out: page 2 has no products)"
+    )
+    expect(page.locator("#lede")).to_contain_text("No price or stock changes on 12 Dec")
+    expect(page.locator("#lede")).not_to_contain_text("new")
+
+
+def test_the_price_index_reaches_the_latest_run_when_it_can(report_page, tmp_path):
+    """Seventh review: two games unchanged in USD, then EUR 10 and 12, then EUR 5 and 6,
+    read "2 prices dropped" beside "Prices unchanged since 8 Dec" (the chain ended on 9 Dec)."""
+
+    def game(key, price, currency):
+        product = item(key, price)
+        product.currency = currency
+        return product
+
+    runs = [
+        [game("A", 10, "USD"), game("B", 12, "USD")],
+        [game("A", 10, "USD"), game("B", 12, "USD")],
+        [game("A", 10, "EUR"), game("B", 12, "EUR")],
+        [game("A", 5, "EUR"), game("B", 6, "EUR")],
+    ]
+    page = report_page
+    page.goto(render(tmp_path, _history_snapshot(runs), "latest.html"))
+    expect(page.locator("#lede")).to_contain_text("2 prices dropped")
+    expect(page.locator("#index-title")).to_have_text("Prices down 50.0% since 10 Dec")
+    cut_short = [[game("A", 10, "USD")], [game("A", 8, "USD")], [game("A", 5, "EUR")]]
+    page.goto(render(tmp_path, _history_snapshot(cut_short), "short.html"))
+    expect(page.locator("#index-title")).to_have_text(
+        "Prices down 20.0% from 8 Dec to 9 Dec (later runs share no comparable prices)"
+    )
+
+
+def test_an_unknown_currency_stays_unknown_in_the_csv(report_page, tmp_path):
+    """Seventh review: a feed price without its <currency> is saved with no currency and no
+    price; the report's CSV said EUR."""
+    unknown = item("U", None, "Unknown")
+    unknown.currency = ""
+    euro = item("E", 9.5)
+    page = report_page
+    page.goto(render(tmp_path, ReportSnapshot.from_products([unknown, euro]), "currency.html"))
+    rows = {row["name"]: row for row in download_rows(page)}
+    assert (rows["Product U"]["currency"], rows["Product U"]["price"]) == ("", "")
+    assert rows["Product E"]["currency"] == "EUR"

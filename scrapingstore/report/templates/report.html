@@ -720,9 +720,14 @@ footer .linkbtn:hover { color: var(--ink); }
   function dateShort(iso) { if (!iso) return 'Latest'; var d = new Date(iso); return d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()]; }
   function dateLong(iso) { return iso ? dateShort(iso) + ' ' + new Date(iso).getUTCFullYear() : 'unknown date'; }
   function timeShort(iso) { if (!iso) return ''; var d = new Date(iso); return pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()); }
-  function money(v, currency) { return currency && currency !== 'EUR' ? v.toFixed(2) + ' ' + currency : '€' + v.toFixed(2); }
+  // An empty currency is a stated unknown, never EUR; only a missing one (older data) is.
+  function money(v, currency) {
+    if (currency === '') return v.toFixed(2) + ' (currency unknown)';
+    return currency && currency !== 'EUR' ? v.toFixed(2) + ' ' + currency : '€' + v.toFixed(2);
+  }
+  function known(currency) { return currency == null ? 'EUR' : currency; }
   // A cell's own currency (rows seen in more than one carry it per cell), else the row's.
-  function cur(row, c) { return (c && c[5]) || row.currency || 'EUR'; }
+  function cur(row, c) { return c && c[5] != null ? c[5] : known(row.currency); }
   // "12 in stock", "3 in stock (5 unknown)", or "stock unknown" when no product's is known.
   function stockSummary(list, i) {
     var inN = 0, outN = 0;
@@ -797,7 +802,7 @@ footer .linkbtn:hover { color: var(--ink); }
     var lastPrice = now && now[0] != null ? now[0] : null;
     var latestEvent = Object.keys(ev).some(function (k) { return ev[k]; }) || (!!now && !!now[2]);
     return {
-      key: r.key, name: r.name, category: r.category || '', url: r.url, currency: r.currency || 'EUR',
+      key: r.key, name: r.name, category: r.category || '', url: r.url, currency: known(r.currency),
       cells: r.cells, first: r.first, last: r.last, comparable: r.comparable, mixed: r.mixed_currency,
       lastSeen: r.last_seen, idx: idx, ev: ev, gaps: gaps, latestEvent: latestEvent,
       activity: events + (strong && r.first > 0 ? 1 : 0) + (strong && r.last != null && r.last < L ? 1 : 0),
@@ -1132,10 +1137,18 @@ footer .linkbtn:hover { color: var(--ink); }
     }
     return out;
   }
-  var INDEX_BASE = null, INDEX = runs.map(function () { return null; });
+  // The index starts at the earliest run whose chain reaches the latest run, so its headline
+  // speaks for the latest run. When no chain reaches it, the earliest chain that reaches any
+  // later run is shown, and the title says where it ends (INDEX_END before the latest run).
+  var INDEX_BASE = null, INDEX_END = null, INDEX = runs.map(function () { return null; });
   for (var indexBase = 0; indexBase < L && INDEX_BASE === null; indexBase++) {
     var chain = chainFrom(indexBase);
-    if (chain.some(function (p, i) { return p && i > indexBase; })) { INDEX_BASE = indexBase; INDEX = chain; }
+    if (chain[L]) { INDEX_BASE = indexBase; INDEX_END = L; INDEX = chain; }
+  }
+  for (indexBase = 0; indexBase < L && INDEX_BASE === null; indexBase++) {
+    var partial = chainFrom(indexBase), reach = -1;
+    partial.forEach(function (p, i) { if (p && i > indexBase) reach = i; });
+    if (reach > indexBase) { INDEX_BASE = indexBase; INDEX_END = reach; INDEX = partial; }
   }
   var CHANGES = runs.map(function (_, i) {
     var c = { down: 0, up: 0, down_gap: 0, up_gap: 0 };
@@ -1201,18 +1214,19 @@ footer .linkbtn:hover { color: var(--ink); }
     '</defs>';
     s += '<path class="area-up" clip-path="url(#clip-up)" d="' + area + '"/><path class="area-dn" clip-path="url(#clip-dn)" d="' + area + '"/>';
     s += '<path class="line" style="--len:' + Math.ceil(approxLen + 20) + '" d="' + line + '"/>' + pts;
-    var lastI = -1;
-    INDEX.forEach(function (p, i) { if (p) lastI = i; });
     s += runAxis(W, H - 6);
     setPlot(svg, W, H, s, shouldAnim);
     if (INDEX_BASE === null) {
       $('index-title').textContent = 'No prices to compare between runs';
       return;
     }
-    var v = INDEX[lastI].v, since = runLabels[INDEX_BASE];
+    var v = INDEX[INDEX_END].v, since = runLabels[INDEX_BASE];
+    var span = INDEX_END === L
+      ? ' since ' + since
+      : ' from ' + since + ' to ' + runLabels[INDEX_END] + ' (later runs share no comparable prices)';
     $('index-title').textContent = Math.abs(v) < 0.05
-      ? 'Prices unchanged since ' + since
-      : 'Prices ' + (v < 0 ? 'down ' : 'up ') + Math.abs(v).toFixed(1) + '% since ' + since;
+      ? 'Prices unchanged' + span
+      : 'Prices ' + (v < 0 ? 'down ' : 'up ') + Math.abs(v).toFixed(1) + '%' + span;
   }
 
   function drawChanges(shouldAnim) {

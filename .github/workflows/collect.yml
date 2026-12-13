@@ -119,7 +119,9 @@ jobs:
         env:
           SCRAPINGSTORE_HOME: ${{ github.workspace }}/collected/itch
         run: |
-          scrapingstore generate-report --history-runs 30 --output site/index.html \
+          # Days the check rejected stay in the ledger as evidence, but not in the report's
+          # comparisons: --require-pages 2 is the same rule check_latest_run.py applies.
+          scrapingstore generate-report --history-runs 30 --require-pages 2 --output site/index.html \
             --scope "itch.io top sellers (feed pages 1-2), collected daily from {first} to {last} (UTC); runs shown: {runs}"
           # MockMarket stays available as the offline demo, clearly separate.
           mkdir -p site/demo
