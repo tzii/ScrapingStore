@@ -829,9 +829,13 @@ footer .linkbtn:hover { color: var(--ink); }
   // When the latest run's changes happened. With runs left out just before it, they are
   // changes since the run before it, on a day the report cannot name.
   var skippedBeforeLatest = L > 0 ? runs[L].left_out_before || 0 : 0;
+  var onLatest = 'on ' + esc(dateShort(latestDate));
   var latestWhen = skippedBeforeLatest
     ? 'since ' + esc(runLabels[L - 1]) + ' (' + skippedBeforeLatest + ' ' + plural(skippedBeforeLatest, 'run', 'runs') + ' left out)'
-    : 'on ' + esc(dateShort(latestDate));
+    : onLatest;
+  // A change is told since the run before; a product missing from the latest run is told
+  // on its day, since a run left out in between may have seen it.
+  function eventWhen(ev) { return ev === 'unseen' ? onLatest : latestWhen; }
 
   /* ---------- headline ---------- */
   var C = T.latest || {};
@@ -859,11 +863,18 @@ footer .linkbtn:hover { color: var(--ink); }
       lede.textContent = seenNow.length + ' ' + plural(seenNow.length, 'product', 'products') + ', ' + stockSummary(seenNow, L) + '.';
       return;
     }
-    var parts = EVENTS.filter(function (e) { return e[1] > 0; }).map(function (e) {
-      return '<button type="button" data-ev="' + e[0] + '" aria-pressed="' + (state.ev === e[0]) + '">' + e[2](e[1]) + '</button>';
+    // Events that share when they happened are told together: "Since 8 Dec (1 run left
+    // out), 1 price dropped; on 10 Dec, 1 wasn't seen."
+    var groups = [];
+    EVENTS.filter(function (e) { return e[1] > 0; }).forEach(function (e) {
+      var part = '<button type="button" data-ev="' + e[0] + '" aria-pressed="' + (state.ev === e[0]) + '">' + e[2](e[1]) + '</button>';
+      var when = eventWhen(e[0]), last = groups[groups.length - 1];
+      if (last && last.when === when) last.parts.push(part);
+      else groups.push({ when: when, parts: [part] });
     });
-    lede.innerHTML = parts.length
-      ? latestWhen.charAt(0).toUpperCase() + latestWhen.slice(1) + ', ' + joinAnd(parts) + '.'
+    var told = groups.map(function (g) { return g.when + ', ' + joinAnd(g.parts); }).join('; ');
+    lede.innerHTML = groups.length
+      ? told.charAt(0).toUpperCase() + told.slice(1) + '.'
       : (gapTotal ? 'No confirmed changes ' : 'No price or stock changes ') + latestWhen + '.';
   }
 
@@ -1013,7 +1024,7 @@ footer .linkbtn:hover { color: var(--ink); }
     var n = all.length, q = state.q.trim(), status = $('status');
     $('search-box').classList.toggle('has-val', q.length > 0);
     if (state.ev) {
-      status.innerHTML = '<strong>' + n + '</strong> ' + EVENT_STATUS[state.ev](n) + ' ' + latestWhen +
+      status.innerHTML = '<strong>' + n + '</strong> ' + EVENT_STATUS[state.ev](n) + ' ' + eventWhen(state.ev) +
         ' &nbsp;<button class="linkbtn" type="button" data-clear>Show all changes</button>';
     } else if (q) {
       status.innerHTML = '<strong>' + n + '</strong> ' + plural(n, 'product matches', 'products match') + ' &ldquo;' + esc(q) + '&rdquo;';

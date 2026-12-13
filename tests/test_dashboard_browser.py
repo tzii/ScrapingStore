@@ -550,6 +550,40 @@ def test_a_change_across_a_day_left_out_is_told_as_since_the_day_before(
     )
 
 
+def test_a_product_missing_after_a_day_left_out_is_told_on_its_day(
+    report_page, tmp_path, db_manager
+):
+    """Tenth review: a game seen on 8 Dec and on 9 Dec (a day the check rejected), and not
+    on 10 Dec, read "1 product that wasn't seen since 8 Dec": it was seen on 9 Dec. A
+    change is still told since 8 Dec."""
+    import re
+
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+    from tests.test_itch_feed import FIXTURES
+
+    page_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
+    empty_2 = re.sub(rb"<item>.*?</item>", b"", page_2, flags=re.S)
+    first, second, *rest = _priced(b"$1.00").split(b"</item>")
+    without_second = b"</item>".join([first, *rest])  # the page's second game is gone
+    _save_itch_day(db_manager, [_priced(b"$2.00"), page_2], "2026-12-08T07:23:00+00:00")
+    _save_itch_day(db_manager, [_priced(b"$1.00"), empty_2], "2026-12-09T07:23:00+00:00")
+    _save_itch_day(db_manager, [without_second, page_2], "2026-12-10T07:23:00+00:00")
+    _generate_pipeline_dashboard(
+        db_manager, str(tmp_path / "daily.html"), history_runs=30, require_pages=2
+    )
+    page = report_page
+    page.goto("https://reports.test/daily.html")
+    expect(page.locator("#lede")).to_have_text(
+        "Since 8 Dec (1 run left out), \u25bc1 price dropped; on 10 Dec, 1 wasn't seen."
+    )
+    page.locator('#lede button[data-ev="unseen"]').click()
+    expect(page.locator("#status")).to_contain_text("1 product that wasn't seen on 10 Dec")
+    page.locator('#lede button[data-ev="drop"]').click()
+    expect(page.locator("#status")).to_contain_text(
+        "1 product whose price dropped since 8 Dec (1 run left out)"
+    )
+
+
 def test_a_change_hidden_by_an_unreadable_price_is_not_called_no_change(
     report_page, tmp_path, db_manager
 ):

@@ -170,7 +170,7 @@ def _eligible_catalog(
     excluded_ids = {m.get("run_id") for m in excluded}
     latest = db.get_latest_observations(
         {p.source_key for p in products if p.last_run_id in excluded_ids},
-        {str(m.get("run_id")) for m in covered},
+        [str(m.get("run_id")) for m in covered],
     )
     catalog: List[Product] = []
     for product in products:

@@ -688,26 +688,61 @@ class DatabaseManager:
         return [(m, self.get_run_products(m["run_id"])) for m in archived]
 
     def get_latest_observations(
-        self, source_keys: Iterable[str], run_ids: Iterable[str]
+        self, source_keys: Iterable[str], run_ids: Sequence[str]
     ) -> Dict[str, Product]:
-        """Each key's newest observation saved by one of `run_ids`, however old, as it was
-        saved; keys none of those runs saw are left out."""
-        keys = sorted(set(source_keys))
-        allowed = set(run_ids)
+        """Each key's observation from the latest of `run_ids` (oldest first) that saw it,
+        however old, as it was saved; keys none of those runs saw are left out.
+
+        The runs are searched newest first, a batch at a time, through the (run_id,
+        source_key) primary key alone, until every key is found: the snapshots are read
+        only for the observations returned, one per key."""
+        remaining = set(source_keys)
+        newest_first = list(run_ids)[::-1]
+        newest: Dict[str, str] = {}
         latest: Dict[str, Product] = {}
         with Session(self.engine) as session:
-            for start in range(0, len(keys), 500):  # within SQLite's bound-parameter limit
-                rows = session.exec(
-                    select(ProductObservation)
-                    .join(CollectionRun, col(ProductObservation.run_id) == col(CollectionRun.id))
-                    .where(col(ProductObservation.source_key).in_(keys[start : start + 500]))
-                    .order_by(col(CollectionRun.started_at), col(CollectionRun.id))
-                ).all()
-                for row in rows:  # oldest to newest: the newest observation wins
-                    if row.run_id in allowed:
-                        latest[row.source_key] = Product.model_validate(
-                            json.loads(row.snapshot_json)
+            # Batches of 100 runs and 400 keys stay within SQLite's bound-parameter limit.
+            for start in range(0, len(newest_first), 100):
+                if not remaining:
+                    break
+                batch = newest_first[start : start + 100]
+                age = {run_id: index for index, run_id in enumerate(batch)}
+                keys = sorted(remaining)
+                for key_start in range(0, len(keys), 400):
+                    rows = session.exec(
+                        select(
+                            col(ProductObservation.source_key), col(ProductObservation.run_id)
+                        ).where(
+                            col(ProductObservation.run_id).in_(batch),
+                            col(ProductObservation.source_key).in_(
+                                keys[key_start : key_start + 400]
+                            ),
                         )
+                    ).all()
+                    for key, run_id in rows:
+                        if key in remaining and (
+                            key not in newest or age[run_id] < age[newest[key]]
+                        ):
+                            newest[key] = run_id
+                remaining -= newest.keys()
+            by_run: Dict[str, List[str]] = {}
+            for key, run_id in newest.items():
+                by_run.setdefault(run_id, []).append(key)
+            for run_id, run_keys in by_run.items():
+                for key_start in range(0, len(run_keys), 500):
+                    snapshots = session.exec(
+                        select(
+                            col(ProductObservation.source_key),
+                            col(ProductObservation.snapshot_json),
+                        ).where(
+                            col(ProductObservation.run_id) == run_id,
+                            col(ProductObservation.source_key).in_(
+                                run_keys[key_start : key_start + 500]
+                            ),
+                        )
+                    ).all()
+                    for key, snapshot in snapshots:
+                        latest[key] = Product.model_validate(json.loads(snapshot))
         return latest
 
     def get_product_timeline(self, source_key: str) -> List[Dict[str, Any]]:
