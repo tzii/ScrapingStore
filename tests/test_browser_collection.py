@@ -327,6 +327,30 @@ def test_requests_a_page_leaves_waiting_are_not_sent_when_it_closes(site):
     assert min(site.gaps()) >= 0.3 - 0.03, site.paths()
 
 
+@pytest.mark.parametrize("path", ["/blocked", "/data"])
+def test_a_page_that_keeps_making_requests_sends_none_of_them_as_it_closes(site, path):
+    """Seventh review: a page whose timer fired a fetch() every 2 ms was closed while they
+    kept coming; Chromium sent the ones still held for interception as the page went away,
+    unpaced, even to a path robots.txt disallows."""
+    site.routes["/products"] = lambda _, count: (
+        200,
+        {"Content-Type": "text/html", "Retry-After": "3"},
+        (
+            f"<body><script>let i = 0; setInterval(() => fetch('{path}?i=' + i++), 2);"
+            f"</script>{card_html()}</body>"
+        ).encode(),
+    )
+    site.routes[path] = lambda _, count: (200, {"Content-Type": "text/plain"}, b"")
+    robots = RobotsPolicy(
+        UA, fetch=lambda url, ua, timeout: (200, "User-agent: *\nDisallow: /blocked")
+    )
+    run = BrowserScraper(site.url("/products"), delay=0.1, timeout=10, robots=robots).scrape(1)
+    time.sleep(0.5)  # anything sent as the page closed would arrive by now
+    assert run.status == "complete" and len(run.products) == 1
+    # The listing's Retry-After holds /data back for 3 s, longer than the page stays open.
+    assert site.paths() == ["/products"]
+
+
 def test_robots_txt_is_checked_against_the_url_chromium_sends(site):
     """Sixth review: requests encodes "[" as %5B, Chromium does not, so a Disallow written
     with brackets passed the check and the request was sent."""

@@ -38,6 +38,10 @@ from scrapingstore.transport.rate_limit import (
 
 _BLOCKED_RESOURCE_TYPES = {"image", "media", "font"}
 _MAX_REFUSALS_RECORDED = 50
+# A page closes only once none of its requests has been open for this long, and waits at
+# most _SETTLE_LIMIT for that (and as long again for its document to unload).
+_QUIET = 0.1
+_SETTLE_LIMIT = 2.0
 
 
 def _abort_code(message: str) -> str:
@@ -70,8 +74,10 @@ class BrowserScraper(BaseScraper):
     (that wait does count, so a page with many scripts renders slowly). A Retry-After on any
     response holds its origin back; so does a 429 or 5xx. A page may not navigate on its own
     (a script or meta refresh redirect): such a request is refused and recorded, like a
-    redirect. Before a page closes, every request it still has waiting for its turn is
-    aborted: Chromium would otherwise send them on its own once the page is gone.
+    redirect. Before a page closes, its document is unloaded (so its scripts and timers
+    stop) and every request it still has, or makes while unloading, is aborted: once
+    close() is called Playwright stops handing requests to the route handler, and Chromium
+    sends a request still held for interception on its own when the page goes away.
     """
 
     def __init__(
@@ -99,9 +105,11 @@ class BrowserScraper(BaseScraper):
         self._origin_pacers: Dict[str, RequestPacer] = {}
         self._deadline: Optional[float] = None
         # Each page's requests still being handled, aborted before the page closes; and the
-        # pages closing or closed, whose new requests are aborted at once.
+        # pages closing or closed, whose new requests are aborted at once (with when the
+        # last of those arrived).
         self._open_routes: Dict[Page, Set[Route]] = {}
         self._closing: Set[Page] = set()
+        self._last_route: Dict[Page, float] = {}
 
     def _pacer_for(self, url: str) -> RequestPacer:
         origin = RobotsPolicy._origin(as_sent(url))
@@ -135,11 +143,39 @@ class BrowserScraper(BaseScraper):
             pass  # already answered
 
     async def _settle_routes(self, page: Page) -> None:
-        """Abort the requests a page still has waiting for their turn (or in flight) before
-        it closes: Chromium would send them on its own once the page is gone, all at once."""
+        """Stop a page's requests before it closes.
+
+        Once close() is called Playwright no longer hands the page's requests to the route
+        handler, and Chromium sends any request still held for interception on its own as
+        the page goes away, all at once and unpaced, robots.txt or not. So the page's new
+        requests are aborted from here on, its document is unloaded (stopping its scripts
+        and timers; keepalive requests made while it unloads are routed, and aborted, now),
+        and it closes only once no request of its own has been open for a moment.
+        """
         self._closing.add(page)
-        for route in list(self._open_routes.pop(page, ())):
-            await self._abort_quietly(route)
+        self._last_route[page] = time.monotonic()
+
+        async def abort_open() -> None:
+            # An aborted request cannot be sent any more, and is no longer the page's: its
+            # handler, still waiting for its turn, sees that and gives the turn up.
+            # All at once: a page firing requests every few milliseconds leaves hundreds
+            # waiting, and one round trip each would let the pacer hand a turn to one.
+            routes = list(self._open_routes.get(page, ()))
+            self._open_routes.get(page, set()).clear()
+            await asyncio.gather(*(self._abort_quietly(route) for route in routes))
+
+        await abort_open()
+        try:
+            await page.goto("about:blank", timeout=_SETTLE_LIMIT * 1000)
+        except PlaywrightError:
+            pass  # the page is closed already, or will not unload: closing it is all left
+        limit = time.monotonic() + _SETTLE_LIMIT
+        while time.monotonic() < limit:
+            await abort_open()
+            if time.monotonic() - self._last_route.get(page, 0.0) >= _QUIET:
+                break
+            await asyncio.sleep(0.01)
+        self._open_routes.pop(page, None)
 
     @staticmethod
     def _hold_back(pacer: RequestPacer, response: Optional[APIResponse], attempt: int) -> None:
@@ -163,6 +199,7 @@ class BrowserScraper(BaseScraper):
         page = self._page_of(request)
         if page is not None:
             if page in self._closing:
+                self._last_route[page] = time.monotonic()
                 await self._abort_quietly(route)
                 return
             self._open_routes.setdefault(page, set()).add(route)
@@ -252,7 +289,7 @@ class BrowserScraper(BaseScraper):
         run = self.new_run(max_pages, "browser")
         deadline = self.start_deadline()
         self._deadline = deadline
-        self._open_routes, self._closing = {}, set()
+        self._open_routes, self._closing, self._last_route = {}, set(), {}
         settings = get_settings()
         browser = None
         context = None
@@ -284,6 +321,14 @@ class BrowserScraper(BaseScraper):
                         )[:_MAX_REFUSALS_RECORDED]
                     run.finish(reason)
                 finally:
+                    # Pages the run did not open itself (popups) settle too, before the
+                    # context closes and Chromium would send what they still hold.
+                    for page in list(context.pages) if context else []:
+                        if page not in self._closing:
+                            try:
+                                await self._settle_routes(page)
+                            except Exception as exc:
+                                run.errors.append(f"cleanup_error: {exc}")
                     for resource in (context, browser):
                         if resource:
                             try:
@@ -394,8 +439,10 @@ class BrowserScraper(BaseScraper):
                 if page:
                     self._self_redirects.pop(page, None)
                     try:
-                        await self._settle_routes(page)
-                        await page.close()
+                        try:
+                            await self._settle_routes(page)
+                        finally:  # cancelled while it settles, the page still closes
+                            await page.close()
                     except Exception as exc:
                         result.errors.append(f"page_cleanup_error: {exc}")
                         result.status = "partial" if result.products else "failed"
