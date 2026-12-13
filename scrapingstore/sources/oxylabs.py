@@ -112,18 +112,21 @@ def parse_card(card: Tag, listing_url: str) -> Product:
     ]
     if not shown_titles:
         raise ValueError("missing product title")
-    title, name = shown_titles[0]
+    names = list(dict.fromkeys(text for _, text in shown_titles))
+    if len(names) > 1:
+        raise ValueError("card shows more than one product title")
+    name = names[0]
     price = extract_price(card)
-    # The product is the one the shown title links to: the link around it, else the shown
-    # links inside it, else the card's shown header links. Links that disagree identify no
-    # product, so the card is rejected rather than given one of them.
-    enclosing = title.find_parent("a", href=True)
-    if enclosing is not None:
-        candidates = [enclosing]
-    else:
-        candidates = _shown_links(title.find_all("a", href=True)) or _shown_links(
-            card.select("a.card-header[href]")
-        )
+    # The product is the one the shown titles and the card's shown header links point to:
+    # the link around each title, the shown links inside it, and every shown header link,
+    # taken together. Links that disagree identify no product, so the card is rejected
+    # rather than given one of them.
+    candidates: List[Tag] = _shown_links(card.select("a.card-header[href]"))
+    for title, _ in shown_titles:
+        enclosing = title.find_parent("a", href=True)
+        if enclosing is not None:
+            candidates.append(enclosing)
+        candidates.extend(_shown_links(title.find_all("a", href=True)))
     targets = {
         urlunsplit(urlsplit(urljoin(listing_url, str(a["href"]).strip()))._replace(fragment=""))
         for a in candidates
@@ -138,12 +141,14 @@ def parse_card(card: Tag, listing_url: str) -> Product:
         if parsed.scheme in ("https", "http"):
             product_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, ""))
             native = re.fullmatch(r"/products/(\d+)", parsed.path)
+            # The ID in the link's path is checked against the card's own ID first, query
+            # string or not: /products/1?ref=top on a card that says 99 names no product.
+            if native and stated_id is not None and stated_id != native.group(1):
+                raise ValueError(
+                    f"card's data-product-id {stated_id} and its product link "
+                    f"(ID {native.group(1)}) disagree"
+                )
             if native and not parsed.query:
-                if stated_id is not None and stated_id != native.group(1):
-                    raise ValueError(
-                        f"card's data-product-id {stated_id} and its product link "
-                        f"(ID {native.group(1)}) disagree"
-                    )
                 source_id = native.group(1)
             if parsed.query:
                 source_id = None
