@@ -882,3 +882,25 @@ def test_a_retry_after_on_any_detail_response_delays_the_next_request(status):
     collect_detail_stock(run, OxylabsAdapter(), delay=0.01, max_attempts=1, session=session)  # type: ignore[arg-type]
     assert len(session.calls) == 2
     assert session.calls[1]["at"] - session.calls[0]["at"] >= 0.3
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ('<h2 class="title">Different game</h2>', "detail page shows more than one product title"),
+        (
+            '</div><div class="product-info-wrapper"><p class="availability">Out of Stock</p>',
+            "detail page availability fields disagree",
+        ),
+    ],
+)
+def test_every_shown_detail_block_must_name_one_product_and_agree(extra, reason):
+    """Eighth review: a second shown title ("Different game") on the detail page, or a
+    second product block stating the opposite stock, was ignored: the first one won."""
+    page = _detail_page(f'<p class="availability">In Stock</p>{extra}')
+    facts = OxylabsAdapter().parse_detail_availability(page)
+    assert (facts.availability, facts.reason) == ("Unknown", reason)
+    hidden = _detail_page(
+        '<p class="availability">In Stock</p><h2 class="title" hidden>Different game</h2>'
+    )
+    assert OxylabsAdapter().parse_detail_availability(hidden).availability == "In Stock"
