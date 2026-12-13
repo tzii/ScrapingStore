@@ -137,10 +137,28 @@ def test_price_contract(raw, expected, status):
         ("In stock. No more left", "Unknown"),
         ("In stock. 2 units remaining", "Unknown"),
         ("In stock - Only 3 left", "Unknown"),
+        # Eleventh review: the full stop after a price ended no sentence, and "more" with a
+        # unit, or another kind of item, hid a count of what is left.
+        ("Price $9.99. In stock.", "In Stock"),
+        ("Was $9.99. Out of stock.", "Out of Stock"),
+        ("Price: $1,299.99. In stock", "In Stock"),
+        ("In stock. No more units left.", "Unknown"),
+        ("In stock. 0 products remaining.", "Unknown"),
+        ("In stock. Only 2 more days remaining to order.", "In Stock"),
     ],
 )
 def test_availability_conflicts(raw, expected):
     assert availability_signal(raw)[0] == expected
+
+
+def test_a_long_run_of_digits_is_read_in_linear_time():
+    """Eleventh review: 16,000 digits before " in stock" took 2.6 s (0.01 s before)."""
+    import time
+
+    for text in ("1" * 64_000 + " in stock", "In stock. " + "9" * 64_000 + "."):
+        start = time.perf_counter()
+        availability_signal(text)
+        assert time.perf_counter() - start < 1.0
 
 
 def test_dedicated_signals_ignore_description_and_previous_price():
