@@ -511,8 +511,30 @@ def _one_item(guid: str, link: Optional[str]) -> bytes:
         ),
         (
             "<guid>https://SmilingSnailStudios.itch.io\u3002/dummy-warfare</guid>",
-            "https://smilingsnailstudios.itch.io:443/dummy-warfare",
-            "https://smilingsnailstudios.itch.io:443/dummy-warfare",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+        ),
+        (
+            "<guid>https://smilingsnailstudios.itch.io:443/dummy-warfare</guid>",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+            "https://smilingsnailstudios.itch.io/dummy-warfare",
+        ),
+        # Eleventh review: a port written out as 0, a user name, or a backslash (which a
+        # browser reads as "/") makes another page.
+        (
+            "<guid>https://smilingsnailstudios.itch.io/dummy-warfare</guid>",
+            "https://smilingsnailstudios.itch.io:0/dummy-warfare",
+            None,
+        ),
+        (
+            "<guid>https://smilingsnailstudios.itch.io/dummy-warfare</guid>",
+            "https://other.itch.io@smilingsnailstudios.itch.io/dummy-warfare",
+            None,
+        ),
+        (
+            "<guid>https://smilingsnailstudios.itch.io/dummy-warfare</guid>",
+            "https://other.itch.io\\@smilingsnailstudios.itch.io/dummy-warfare",
+            None,
         ),
     ],
 )
@@ -539,20 +561,25 @@ def test_the_game_url_is_a_web_address_from_the_link_or_a_permalink_guid(guid, l
         ("https://0x7f.0.0.1/game", None),
         ("https://smilingsnailstudios.itch.io../dummy-warfare", None),
         ("https://1.2.3.4/game", "1.2.3.4/game"),
-        ("https://caf\u00e9.itch.io/dummy-warfare", "xn--caf-dma/dummy-warfare"),
+        ("https://caf\u00e9.itch.io/dummy-warfare", "caf\u00e9/dummy-warfare"),
         ("https://smilingsnailstudios.itch.io./dummy-warfare", "smilingsnailstudios/dummy-warfare"),
         # Tenth review: hosts Chromium refuses (a joiner out of place, a leading combining
         # mark) were accepted, and an ideographic full stop as the root dot was refused.
         ("https://a\u200db.itch.io/game", None),
         ("https://\u0301a.itch.io/game", None),
         ("https://xn--a.itch.io/game", "xn--a/game"),
-        ("https://caf\u00e9.itch.io\u3002/dummy-warfare", "xn--caf-dma/dummy-warfare"),
+        ("https://caf\u00e9.itch.io\u3002/dummy-warfare", "caf\u00e9/dummy-warfare"),
         ("https://xn--caf-dma.itch.io/dummy-warfare", "xn--caf-dma/dummy-warfare"),
-        ("https://CAF\u00c9.itch.io/dummy-warfare", "xn--caf-dma/dummy-warfare"),
+        ("https://CAF\u00c9.itch.io/dummy-warfare", "caf\u00e9/dummy-warfare"),
+        # Eleventh review: hosts Chromium accepts (an emoji, "_" in a Unicode label) were
+        # refused, and the id must stay what earlier runs saved (the address as written).
+        ("https://\U0001f3ae.itch.io/dummy-warfare", "\U0001f3ae/dummy-warfare"),
+        ("https://caf\u00e9_games.itch.io/dummy-warfare", "caf\u00e9_games/dummy-warfare"),
         (
             "https://smilingsnailstudios.itch.io:443/dummy-warfare",
-            "smilingsnailstudios/dummy-warfare",
+            "smilingsnailstudios.itch.io:443/dummy-warfare",
         ),
+        ("https://other.itch.io\\@smilingsnailstudios.itch.io/dummy-warfare", None),
     ],
 )
 def test_a_game_host_is_a_valid_name_or_address(link, source_id):

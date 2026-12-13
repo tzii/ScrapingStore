@@ -22,6 +22,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from typing import List, Optional, Tuple, Union
@@ -53,22 +54,16 @@ def _text(item: ET.Element, tag: str) -> Optional[str]:
 
 
 def itch_source_id(game_url: str) -> Optional[str]:
-    """Stable id from a game URL: https://creator.itch.io/slug -> creator/slug. The host is
-    read as a browser resolves it (_canonical_host), so every spelling of one host, such as
-    "creator.itch.io.", "creator.itch.io\u3002" or a Unicode name and its xn-- form, gives
-    one id; a port other than the scheme's default is kept."""
-    try:
-        parts = urlsplit(game_url)
-        host, port = parts.hostname, parts.port
-    except ValueError:
-        return None
-    host = _canonical_host(host) if host else None
+    """Stable id from a game URL: https://creator.itch.io/slug -> creator/slug. The address
+    is kept as written (in lower case), so a game keeps the id earlier runs saved it under;
+    only the root's trailing dot is dropped ("creator.itch.io." and "creator.itch.io\u3002"
+    are "creator.itch.io")."""
+    parts = urlsplit(game_url)
+    netloc = parts.netloc.translate(_IDNA_DOTS).lower()
+    host = re.sub(r"\.(?=:\d*$|$)", "", netloc, count=1)
     path = parts.path.strip("/")
     if not host or not path:
         return None
-    host = f"[{host}]" if ":" in host else host
-    if port is not None and port != _DEFAULT_PORTS.get(parts.scheme.lower()):
-        host = f"{host}:{port}"
     if host.endswith(".itch.io") and host != "www.itch.io":
         return f"{host[: -len('.itch.io')]}/{path}"
     return f"{host}/{path}"
@@ -132,18 +127,35 @@ _NUMERIC_LABEL = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)")
 # The full stops IDNA reads as label separators.
 _IDNA_DOTS = str.maketrans(dict.fromkeys("\u3002\uff0e\uff61", "."))
 _DEFAULT_PORTS = {"http": 80, "https": 443}
-# A page as a browser compares addresses: scheme, host, port, path and query.
-_PageKey = Tuple[str, str, int, str, str]
+# A page as a browser compares addresses: scheme, user name, host, port, path and query.
+_PageKey = Tuple[str, str, str, int, str, str]
+
+
+def _a_label(label: str) -> Optional[str]:
+    """A mapped Unicode label's ASCII (xn--) form, checked as Chromium checks it (UTS #46
+    with CheckJoiners and CheckBidi, without CheckHyphens or the STD3 rules), or None. So
+    "\U0001f3ae" and "caf\u00e9_games" are accepted, while a joiner out of place
+    ("a\u200db") or a label that begins with a combining mark is refused."""
+    if label.startswith("xn--") or unicodedata.category(label[0]).startswith("M"):
+        return None
+    try:
+        for position, char in enumerate(label):
+            if char in "\u200c\u200d" and not idna.valid_contextj(label, position):
+                return None
+        idna.check_bidi(label)
+        return "xn--" + label.encode("punycode").decode("ascii")
+    except (UnicodeError, ValueError):  # idna.IDNAError included
+        return None
 
 
 def _canonical_host(host: str) -> Optional[str]:
     """The host as a browser resolves it, in ASCII and without the root's trailing dot, or
     None when a browser would refuse it. An IP address is written in its standard form. A
-    Unicode label is converted as Chromium does (IDNA 2008 with UTS #46, non-transitional),
-    so "caf\u00e9" is "xn--caf-dma", while a joiner out of place ("a\u200db") or a label
-    that begins with a combining mark is refused; an ASCII label is read as written, as
-    Chromium reads "xn--a". "\u3002" and the other IDNA full stops separate labels. A host whose last label is a number must be
-    a valid IPv4 address ("999.999.999.999" is not)."""
+    Unicode host is mapped as Chromium maps it (UTS #46, non-transitional, STD3 rules off)
+    and each Unicode label checked by _a_label, so "caf\u00e9" is "xn--caf-dma"; an ASCII
+    label is read as written, as Chromium reads "xn--a". "\u3002" and the other IDNA full
+    stops separate labels. A host whose last label is a number must be a valid IPv4 address
+    ("999.999.999.999" is not)."""
     host = host.translate(_IDNA_DOTS)
     if host.endswith("."):
         host = host[:-1]
@@ -153,13 +165,18 @@ def _canonical_host(host: str) -> Optional[str]:
         return str(ipaddress.ip_address(host))
     except ValueError:
         pass
+    if not host.isascii():
+        try:
+            host = idna.uts46_remap(host, std3_rules=False, transitional=False)
+        except UnicodeError:  # a code point UTS #46 disallows
+            return None
     labels = []
     for label in host.split("."):
         if not label.isascii():
-            try:
-                label = idna.encode(label, uts46=True, transitional=False).decode("ascii")
-            except UnicodeError:  # idna.IDNAError included
+            ascii_label = _a_label(label)
+            if ascii_label is None:
                 return None
+            label = ascii_label
         labels.append(label.lower())
     ascii_host = ".".join(labels)
     if _NUMERIC_LABEL.fullmatch(labels[-1]):
@@ -175,10 +192,12 @@ def _canonical_host(host: str) -> Optional[str]:
 def _page_key(text: str) -> Optional[_PageKey]:
     """The page an http(s) address names, as a browser would compare it, or None when it is
     no address a browser could open: it needs a valid host (_canonical_host), a port that is
-    a number in range if one is given, and no spaces. "https://:443/game" and
-    "https://bad host/game" are not addresses; "https://caf\u00e9.itch.io/g" and
-    "https://xn--caf-dma.itch.io./g" name one page."""
-    if any(char.isspace() for char in text):
+    a number in range if one is given, and no spaces or backslashes (a browser reads "\\"
+    in an http address as "/", so "https://a.itch.io\\@b.itch.io/" is on a.itch.io).
+    "https://:443/game" and "https://bad host/game" are not addresses;
+    "https://caf\u00e9.itch.io/g" and "https://xn--caf-dma.itch.io./g" name one page, while
+    a port written out (":0") or a user name makes another."""
+    if "\\" in text or any(char.isspace() for char in text):
         return None
     try:
         parts = urlsplit(text)
@@ -191,7 +210,9 @@ def _page_key(text: str) -> Optional[_PageKey]:
     canonical = _canonical_host(host)
     if canonical is None:
         return None
-    return (scheme, canonical, port or _DEFAULT_PORTS[scheme], parts.path or "/", parts.query)
+    port = port if port is not None else _DEFAULT_PORTS[scheme]
+    userinfo = parts.netloc.rpartition("@")[0]
+    return (scheme, userinfo, canonical, port, parts.path or "/", parts.query)
 
 
 def _is_web_url(text: str) -> bool:
