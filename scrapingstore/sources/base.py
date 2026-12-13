@@ -144,21 +144,23 @@ _RESTOCK_ALERT = re.compile(
 # A count of what is left: a quantity, then at most two words, then "left" or "remaining":
 # "Only 0 left", "Only zero left", "None left", "No more units left", "0 products
 # remaining". Not "the image on the left" (no quantity), "2 days remaining to order" or
-# "5 h remaining" (a span of time), or "image 2 on the left" (a direction: "left" after
-# "the", "on", "to" and the like).
+# "5 h remaining" (a span of time), or "image 2 on the left" and "picture 2 at top left" (a
+# direction: "left" right after "the", "on", "to" or another word that can only lead to a
+# direction, or after one of those and a position such as "top"). A word that may name the
+# product ("tank top left", "red bottom left") keeps the count, so the text is Unknown
+# rather than read one way.
 _TIME_WORD = (
     r"(?:days?|d|hours?|hrs?|h|minutes?|mins?|seconds?|secs?|weeks?|wks?|months?|mos?"
     r"|years?|yrs?|nights?)"
 )
-_DIRECTION_WORD = (
-    r"(?:the|your|my|our|their|his|her|its|to|on|at|far|top|bottom|upper|lower|middle"
-    r"|center|centre)"
-)
+_DIRECTION_WORD = r"(?:the|your|my|our|their|his|her|its|to|on|at|far)"
+_POSITION_WORD = r"(?:top|bottom|upper|lower|middle|center|centre|far)"
 _WORD = rf"(?!{_TIME_WORD}\b)[a-z]+\s+"
 _QUANTITY_LEFT = (
     r"\b(?:\d+|oddnumber|zero|none|no|nothing|one|two|three|four|five|six|seven|eight|nine"
     rf"|ten|few|several|some|any)\s+(?:(?:{_WORD}){{0,2}}remaining"
-    rf"|(?:(?:{_WORD})?(?!{_DIRECTION_WORD}\b){_WORD})?left)\b"
+    rf"|(?:(?!{_DIRECTION_WORD}\s+{_POSITION_WORD}\b)(?:{_WORD})?(?!{_DIRECTION_WORD}\b){_WORD})?"
+    r"left)\b"
 )
 # Words that make a sentence about stock. One that is none of the forms above is unclear.
 _STOCK_WORDS = re.compile(
