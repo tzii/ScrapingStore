@@ -433,6 +433,12 @@ def scrape(
             "note": decision.note,
             "crawl_delay": decision.crawl_delay,
         }
+        if decision.out_of_time:
+            console.print(
+                f"[red]--run-timeout {run_timeout:g} passed before robots.txt could be read[/red] "
+                f"({decision.note}; {decision.robots_url}). Nothing was collected."
+            )
+            raise typer.Exit(code=1)
         if not decision.allowed:
             console.print(
                 f"[red]robots.txt forbids {first_page} for {settings.user_agent}[/red] "

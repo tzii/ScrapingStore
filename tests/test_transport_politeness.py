@@ -430,7 +430,11 @@ def test_the_run_timeout_also_bounds_the_robots_txt_request(
     )
     assert result.exit_code == 1, result.output
     assert site.paths() == ["/robots.txt"]
-    assert "run deadline exceeded before robots.txt was fetched" in " ".join(result.output.split())
+    output = " ".join(result.output.split())
+    assert "run deadline exceeded before robots.txt was fetched" in output
+    # Review of #26: it said that robots.txt forbids the page, which nothing had said.
+    assert "--run-timeout 1 passed before robots.txt could be read" in output
+    assert "forbids" not in output
 
 
 # --- Fifth review: auto mode records the run that was asked for and the one it made ---
@@ -1001,6 +1005,14 @@ def test_a_direct_run_s_time_limit_bounds_robots_txt_and_is_not_held_against_the
     assert site.paths() == ["/robots.txt", "/robots.txt", "/products"]
 
 
+@pytest.mark.parametrize("headers", [{SHORT: "8"}, {DRIP: "0.2"}], ids=["broken", "slow"])
+def test_a_robots_txt_whose_body_never_arrives_is_still_unreadable(site, real_robots, headers):
+    """Only a 429 or 5xx counts without its body: half of a 200's rules are no rules."""
+    site.routes["/robots.txt"] = lambda path, count: (200, headers, b"User-agent: *")
+    decision = _robots(timeout=0.5).check(site.url("/products"))
+    assert not decision.allowed and "robots.txt unreachable" in decision.note
+
+
 @pytest.mark.parametrize("scraper_class", [StaticScraper, AutoScraper])
 def test_a_wait_longer_than_the_time_left_is_a_deadline_not_a_refusal(
     site, real_robots, monkeypatch, scraper_class
@@ -1049,7 +1061,10 @@ def test_a_finished_run_s_time_limit_does_not_bound_a_later_check(site, real_rob
     assert site.paths() == ["/robots.txt"]
 
 
-def test_a_robots_redirect_s_5xx_holds_back_the_origin_it_went_to(site, real_robots, monkeypatch):
+@NO_USABLE_PAUSE
+def test_a_robots_redirect_s_5xx_holds_back_the_origin_it_went_to(
+    site, real_robots, monkeypatch, headers
+):
     """Review of #26: another origin's robots.txt led to the site, which answered 507; the next
     listing page followed after `delay` alone."""
     import time
@@ -1057,10 +1072,11 @@ def test_a_robots_redirect_s_5xx_holds_back_the_origin_it_went_to(site, real_rob
     monkeypatch.setenv("RETRY_BACKOFF", "0.6")
     for other in serve(LoopbackSite()):
         other.routes["/robots.txt"] = lambda path, count: redirect(site.url("/rules.txt"))
-        site.routes["/rules.txt"] = lambda path, count: (507, {}, b"")
-        policy, pacer = _robots(), RequestPacer(0)
+        site.routes["/rules.txt"] = lambda path, count: (507, headers, b"full")
+        policy, pacer = _robots(timeout=0.5), RequestPacer(0)
         policy.pace(site.url("/products"), pacer)
-        assert not policy.check_paced(other.url("/a.js"), RequestPacer(0)).allowed
+        decision = policy.check_paced(other.url("/a.js"), RequestPacer(0))
+        assert not decision.allowed and "robots.txt HTTP 507" in decision.note
         answered = site.arrivals[0].at
         assert pacer.wait_sync() and time.monotonic() - answered >= 0.6 - JITTER
 

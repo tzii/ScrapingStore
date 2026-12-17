@@ -95,12 +95,14 @@ def _fetch_robots_txt(
     """One GET of robots.txt, redirects not followed: returns (HTTP status, body,
     Retry-After), or for a redirect (status, its Location, Retry-After), or (None, error,
     None) when unreachable. A fetch function given to RobotsPolicy may return just the
-    first two."""
+    first two. A 429 or 5xx is returned as such even when its body breaks off: the status
+    alone says not to crawl, and to back off."""
     from scrapingstore.transport.bounded import get_within
 
-    seen: Dict[str, Optional[str]] = {}
+    seen: Dict[str, Any] = {}
 
     def note_headers(response: Any) -> None:
+        seen["status"] = response.status_code
         seen["retry_after"] = response.headers.get("Retry-After")
 
     try:
@@ -117,7 +119,8 @@ def _fetch_robots_txt(
                 allow_redirects=False,
             )
     except requests.RequestException as exc:
-        return None, f"{type(exc).__name__}: {exc}", seen.get("retry_after")
+        status = seen.get("status") if needs_backoff(seen.get("status")) else None
+        return status, f"{type(exc).__name__}: {exc}", seen.get("retry_after")
     retry_after = seen.get("retry_after")
     if response.status_code in REDIRECT_STATUSES:
         return response.status_code, response.headers.get("Location") or "", retry_after
