@@ -107,7 +107,7 @@ jobs:
             echo "Nothing new to save."
           else
             git commit -q -m "Collect $(date -u +%Y-%m-%dT%H:%MZ)" \
-              -m "itch: ${{ steps.itch.outcome }}; sandbox control: ${{ steps.sandbox.outcome }}"
+              -m "trigger: ${{ github.event_name }}; itch: ${{ steps.itch.outcome }}; sandbox control: ${{ steps.sandbox.outcome }}"
             git push origin collected-data
           fi
 
@@ -122,7 +122,7 @@ jobs:
           # Days the check rejected stay in the ledger as evidence, but not in the report's
           # comparisons: --require-pages 2 is the same rule check_latest_run.py applies.
           scrapingstore generate-report --history-runs 30 --require-pages 2 --output site/index.html \
-            --scope "itch.io top sellers (feed pages 1-2), collected daily from {first} to {last} (UTC); runs shown: {runs}"
+            --scope "itch.io top sellers (feed pages 1-2); collections shown: {runs}, from {first} to {last} (UTC)"
           # MockMarket stays available as the offline demo, clearly separate.
           mkdir -p site/demo
           cp docs/index.html site/demo/index.html

@@ -8,7 +8,9 @@
 
 ScrapingStore saves each collection as a separate run in SQLite, together with the raw HTML of every page. A price it can't read is stored as unknown, never as zero. A product that isn't seen in a run is reported as not seen, never as sold out. When a run reads far fewer prices than usual, it is marked `degraded` and isn't published unless you ask for it. You can `diff` two runs, `blame` a product's fields, and `reparse` old runs with a newer parser.
 
-**[Demo report](https://tzii.github.io/ScrapingStore/)**: five weekly runs of a simulated store (`MockMarket`), built offline with `scrapingstore demo`. Real data comes from [a daily collection of itch.io](#real-data-a-daily-itchio-collection).
+**[Live report](https://tzii.github.io/ScrapingStore/)**: itch.io top sellers, from [the real collections saved so far](#real-data-the-itchio-collection). 72 listings verified against archived RSS in the first production collection (17 December 2026): title, URL, price and currency. That shows the extraction is accurate, not that the prices itch.io publishes are right.
+
+**[Demo report](https://tzii.github.io/ScrapingStore/demo/)**: five weekly runs of a simulated store (`MockMarket`), built offline with `scrapingstore demo`.
 
 ![The demo report: a sentence summarising the latest run, charts of typical price change, price changes and stock per run, then one row per product and one column per run](assets/report.png)
 
@@ -85,14 +87,14 @@ scrapingstore scrape --type browser --pages 5
 
 ---
 
-## Real data: a daily itch.io collection
+## Real data: the itch.io collection
 
-`.github/workflows/collect.yml` runs once a day (07:23 UTC) and commits its ledgers to the [`collected-data`](https://github.com/tzii/ScrapingStore/tree/collected-data) branch, git-scraping style:
+`.github/workflows/collect.yml` is scheduled once a day (07:23 UTC), can also be started by hand, and commits its ledgers to the [`collected-data`](https://github.com/tzii/ScrapingStore/tree/collected-data) branch, git-scraping style. Each commit says what triggered it (`schedule` or `workflow_dispatch`):
 
 - **itch.io top sellers**, feed pages 1-2 (72 games). The raw feed of each run is kept in the ledger and as plain XML (`itch/raw` holds exactly the latest run, named in `top-sellers-run.json`), so `git log -p itch/raw` shows what itch.io changed, independently of the parser.
 - **A control on a store that never changes.** The Oxylabs sandbox is collected with `--stock-from-details` and checked by `scripts/sandbox_control.py`, which reads SQLite without importing ScrapingStore. It requires the latest and the previous run each to match the ground truth exactly (64 products, every field), with 0 price and 0 stock changes (and no other field changed) between them. If the collector itself drifted, this is where it shows, so a change reported for itch.io can be trusted.
 
-The workflow also builds the report from the itch.io runs, labelled with their date range, but only on a day when both collections, the control and the save succeeded. It publishes to GitHub Pages once the repository's Pages source is set to GitHub Actions and the variable `PAGES_FROM_ACTIONS` is `true`; the MockMarket demo then moves to `/demo/`.
+The workflow also builds the report from the itch.io runs, labelled with their date range, but only on a day when both collections, the control and the save succeeded. It publishes to GitHub Pages, with the MockMarket demo at `/demo/`. In a fork, that needs the Pages source set to GitHub Actions and the variable `PAGES_FROM_ACTIONS` set to `true`.
 
 ---
 
