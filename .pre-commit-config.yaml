@@ -1,4 +1,4 @@
-exclude: ^(data|docs)/
+exclude: ^(data|docs|tests/fixtures/oxylabs_sandbox)/
 
 repos:
 -   repo: https://github.com/pre-commit/pre-commit-hooks
