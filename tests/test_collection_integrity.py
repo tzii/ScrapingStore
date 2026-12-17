@@ -21,9 +21,7 @@ from visualization.report_data import ReportSnapshot
 
 
 def card_html(identity="1", price="59,99 €", name="A product", availability="In Stock"):
-    price_html = (
-        f'<div class="price-wrapper">{price}</div>' if price is not None else ""
-    )
+    price_html = f'<div class="price-wrapper">{price}</div>' if price is not None else ""
     return (
         f'<div class="product-card"><a class="card-header" href="/products/{identity}">'
         f'<h4>{name}</h4></a>{price_html}<span class="availability">{availability}</span></div>'
@@ -86,9 +84,7 @@ def test_dedicated_signals_ignore_description_and_previous_price():
 
 
 def test_no_dedicated_price_is_missing_not_zero():
-    product = parse_page(
-        card_html(price=None), "https://source.test/products", 1
-    ).products[0]
+    product = parse_page(card_html(price=None), "https://source.test/products", 1).products[0]
     assert product.price is None
     assert product.price_status == "missing"
     assert clean_products([product])[0].price is None
@@ -119,18 +115,14 @@ def test_same_name_distinct_ids_and_rename(db_manager):
     assert len(rows) == 2
     assert {p.name for p in rows} == {"Same title", "Renamed"}
     assert next(p for p in rows if p.source_id == "1").price == 0
-    assert any(
-        index["unique"] for index in inspect(db_manager.engine).get_indexes("product")
-    )
+    assert any(index["unique"] for index in inspect(db_manager.engine).get_indexes("product"))
 
 
 def test_weak_identity_collisions_preserved_and_strong_conflicts_reported():
     weak = [Product(name="Same", source_url="https://source.test") for _ in range(2)]
     assert len(clean_products(weak)) == 2
     strong = [
-        Product(
-            name="Same", source_id="1", price=price, source_url="https://source.test"
-        )
+        Product(name="Same", source_id="1", price=price, source_url="https://source.test")
         for price in (10, 20)
     ]
     warnings = []
@@ -140,9 +132,7 @@ def test_weak_identity_collisions_preserved_and_strong_conflicts_reported():
 
 def test_null_and_free_prices_round_trip_and_statistics(db_manager, tmp_path):
     products = [
-        Product(
-            name=name, price=price, source_url="https://source.test", source_id=name
-        )
+        Product(name=name, price=price, source_url="https://source.test", source_id=name)
         for name, price in [("unknown", None), ("free", 0), ("paid", 10)]
     ]
     db_manager.save_products(products)
@@ -196,16 +186,12 @@ def test_legacy_migration_keeps_backup_and_marks_ambiguous_zero(tmp_path):
         db.init_db()
         products = db.get_all_products()
         assert len(products) == 2
-        assert (
-            products[0].price is None and products[0].price_status == "legacy_unknown"
-        )
+        assert products[0].price is None and products[0].price_status == "legacy_unknown"
         assert products[1].price == 29.99
         assert all(p.identity_kind == "legacy" for p in products)
         with closing(sqlite3.connect(file)) as connection, connection:
             assert (
-                connection.execute(
-                    "SELECT price FROM product_legacy_v1 WHERE id=1"
-                ).fetchone()[0]
+                connection.execute("SELECT price FROM product_legacy_v1 WHERE id=1").fetchone()[0]
                 == 0
             )
     finally:
@@ -360,18 +346,14 @@ def test_partial_cli_saves_evidence_and_requires_explicit_publication(
     monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
     monkeypatch.delenv("DATA_DIR", raising=False)
     db = DatabaseManager(f"sqlite:///{tmp_path / 'products.db'}")
-    product = Product(
-        name="Valid", price=None, source_id="1", source_url="https://source.test"
-    )
+    product = Product(name="Valid", price=None, source_id="1", source_url="https://source.test")
     run = ScrapeRunResult(
         "https://source.test",
         2,
         "browser",
         pages=[
             PageResult(1, "https://source.test", status="success", products=[product]),
-            PageResult(
-                2, "https://source.test?page=2", errors=["HTTP 503"], http_status=503
-            ),
+            PageResult(2, "https://source.test?page=2", errors=["HTTP 503"], http_status=503),
         ],
     ).finish("page_limit")
     with (
@@ -381,9 +363,7 @@ def test_partial_cli_saves_evidence_and_requires_explicit_publication(
         patch("scrapingstore.cli.app._generate_pipeline_dashboard") as render,
     ):
         factory.return_value.scrape.return_value = run
-        result = CliRunner().invoke(
-            app, ["scrape"] + (["--allow-partial"] if allow else [])
-        )
+        result = CliRunner().invoke(app, ["scrape"] + (["--allow-partial"] if allow else []))
         assert result.exit_code == 2, result.output
         assert export.called is expected_export
         assert render.called is expected_export
@@ -424,9 +404,7 @@ def test_rejected_cards_make_run_partial_without_discarding_valid_cards():
         "https://source.test",
         1,
     )
-    run = ScrapeRunResult("https://source.test", 1, "static", pages=[page]).finish(
-        "page_limit"
-    )
+    run = ScrapeRunResult("https://source.test", 1, "static", pages=[page]).finish("page_limit")
     assert len(run.products) == 1
     assert run.status == "partial"
     assert run.manifest()["rejected_cards"] == 1
@@ -446,9 +424,7 @@ def test_complete_and_failed_cli_exit_codes(tmp_path, monkeypatch):
             patch("scrapingstore.cli.app._create_scraper") as factory,
         ):
             factory.return_value.scrape.return_value = run
-            result = CliRunner().invoke(
-                app, ["scrape", "--no-dashboard", "--no-export"]
-            )
+            result = CliRunner().invoke(app, ["scrape", "--no-dashboard", "--no-export"])
             assert result.exit_code == code, result.output
             assert (tmp_path / "data" / "runs" / f"{run.run_id}.json").exists()
 
@@ -465,11 +441,7 @@ def test_speculative_failures_beyond_confirmed_end_do_not_corrupt_scope(stop_rea
                 "https://source.test",
                 status="success",
                 source_end=True,
-                products=[
-                    Product(
-                        name="Only product", price=0, source_url="https://source.test"
-                    )
-                ],
+                products=[Product(name="Only product", price=0, source_url="https://source.test")],
             ),
             PageResult(2, "https://source.test?page=2", errors=["HTTP 404"]),
             PageResult(3, "https://source.test?page=3", errors=["HTTP 503"]),

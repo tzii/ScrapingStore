@@ -22,9 +22,7 @@ def browser_site(request, monkeypatch):
         number = int(parse_qs(urlsplit(route.request.url).query).get("page", ["1"])[0])
         calls[number] = calls.get(number, 0) + 1
         if number == 2 and calls[number] == 1:
-            await route.fulfill(
-                status=503, body="Temporary error", headers={"Retry-After": "0"}
-            )
+            await route.fulfill(status=503, body="Temporary error", headers={"Retry-After": "0"})
         elif number == 3:
             await route.fulfill(status=403, body="Access denied")
         elif number == 5:
@@ -34,9 +32,7 @@ def browser_site(request, monkeypatch):
         else:
             import json
 
-            content = card_html(
-                identity=str(number), price=None if number == 1 else "19,99 €"
-            )
+            content = card_html(identity=str(number), price=None if number == 1 else "19,99 €")
             html = f"<body><script>setTimeout(() => document.body.innerHTML = {json.dumps(content)}, 100)</script></body>"
             await route.fulfill(body=html, content_type="text/html")
 
@@ -52,9 +48,7 @@ def browser_site(request, monkeypatch):
 
 def test_browser_collects_javascript_and_retains_http_failures(browser_site):
     calls, contexts = browser_site
-    scraper = BrowserScraper(
-        "https://fixture.test/products", delay=0, max_attempts=2, timeout=5
-    )
+    scraper = BrowserScraper("https://fixture.test/products", delay=0, max_attempts=2, timeout=5)
     run = scraper.scrape(max_pages=5)
     assert run.status == "partial"
     assert run.stop_reason == "source_end"
@@ -115,9 +109,7 @@ def test_deadline_retains_completed_pages_and_cancels_pending_work():
                     "https://fixture.test",
                     status="success",
                     products=[
-                        Product(
-                            name="Completed", price=0, source_url="https://fixture.test"
-                        )
+                        Product(name="Completed", price=0, source_url="https://fixture.test")
                     ],
                 )
             try:

@@ -119,9 +119,7 @@ def test_generate_report_command(mock_db_cls, mock_dashboard):
     mock_db.get_catalog_snapshot.assert_called_once_with()
     snapshot = mock_dashboard.call_args.args[0]
     assert snapshot.context["products"] == []
-    mock_dashboard.assert_called_once_with(
-        snapshot, output_path=str(settings.dashboard_html_path)
-    )
+    mock_dashboard.assert_called_once_with(snapshot, output_path=str(settings.dashboard_html_path))
 
 
 @patch("scrapingstore.cli.app.generate_dashboard")

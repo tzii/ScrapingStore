@@ -12,12 +12,56 @@ from scrapingstore.io_utils import as_utc
 from scrapingstore.ledger.models import Product
 
 _STOP_WORDS = {
-    "the", "of", "and", "a", "in", "for", "to", "is", "on", "at", "by", "an",
-    "it", "with", "from", "edition", "game", "video", "new", "pro", "set", "kit",
-    "deluxe", "cut", "vol", "part", "chapter", "episode", "series", "collection",
-    "remastered", "anniversary", "ultimate", "complete", "goty", "standard",
-    "special", "pack", "bundle", "directors", "collectors", "world", "war",
-    "age", "heroes", "legend", "chronicles", "origins", "rebirth", "zero",
+    "the",
+    "of",
+    "and",
+    "a",
+    "in",
+    "for",
+    "to",
+    "is",
+    "on",
+    "at",
+    "by",
+    "an",
+    "it",
+    "with",
+    "from",
+    "edition",
+    "game",
+    "video",
+    "new",
+    "pro",
+    "set",
+    "kit",
+    "deluxe",
+    "cut",
+    "vol",
+    "part",
+    "chapter",
+    "episode",
+    "series",
+    "collection",
+    "remastered",
+    "anniversary",
+    "ultimate",
+    "complete",
+    "goty",
+    "standard",
+    "special",
+    "pack",
+    "bundle",
+    "directors",
+    "collectors",
+    "world",
+    "war",
+    "age",
+    "heroes",
+    "legend",
+    "chronicles",
+    "origins",
+    "rebirth",
+    "zero",
 }
 
 _ROMAN_NUMERALS = {"i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii"}
@@ -131,11 +175,7 @@ def price_histogram(products: Sequence[Dict[str, Any]], *, bin_count: int = 8) -
         start = min_price + index * step
         end = start + step
         is_last = index == bin_count - 1
-        count = sum(
-            1
-            for p in main_prices
-            if (start <= p <= end if is_last else start <= p < end)
-        )
+        count = sum(1 for p in main_prices if (start <= p <= end if is_last else start <= p < end))
         labels.append(f"{start}-{end}")
         interval_labels.append(f"[{start},{end}]" if is_last else f"[{start},{end})")
         bounds.append([float(start), float(end)])
@@ -154,13 +194,17 @@ def price_ladder(products: Sequence[Dict[str, Any]], *, max_tiers: int = 120) ->
     """Expose discrete pricing structure (e.g., 72 exact .99 price points)."""
     prices = _extract_eur_prices(products)
     if not prices:
-        return {"tiers": [], "distinct_count": 0, "dominant_ending": None, "dominant_ending_pct": 0.0}
+        return {
+            "tiers": [],
+            "distinct_count": 0,
+            "dominant_ending": None,
+            "dominant_ending_pct": 0.0,
+        }
     counts = Counter(round(p, 2) for p in prices)
     endings = Counter(round((p - int(p)) * 100) for p in prices)
     dom_cent, dom_count = endings.most_common(1)[0]
     tiers = [
-        {"price": price, "count": count}
-        for price, count in sorted(counts.items())[:max_tiers]
+        {"price": price, "count": count} for price, count in sorted(counts.items())[:max_tiers]
     ]
     return {
         "tiers": tiers,
@@ -325,9 +369,7 @@ def observation_period(products: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             continue
     if not parsed_dates:
         return {
-            "label": (
-                "Collection dates unavailable" if products else "No observations yet"
-            ),
+            "label": ("Collection dates unavailable" if products else "No observations yet"),
             "start": None,
             "end": None,
             "missing": len(products),
@@ -345,7 +387,7 @@ def observation_period(products: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def censored_restock_analysis(
-    history: Sequence[Tuple[Dict[str, Any], List[Product]]]
+    history: Sequence[Tuple[Dict[str, Any], List[Product]]],
 ) -> Dict[str, Any]:
     """Kaplan–Meier-aware stockout duration & restock cadence analysis.
 
@@ -370,9 +412,7 @@ def censored_restock_analysis(
         if raw_ts.endswith("Z"):
             raw_ts = raw_ts[:-1] + "+00:00"
         run_times.append(as_utc(datetime.fromisoformat(raw_ts)))
-        run_maps.append(
-            {p.source_key: p for p in prods if p.identity_kind in ("native", "url")}
-        )
+        run_maps.append({p.source_key: p for p in prods if p.identity_kind in ("native", "url")})
 
     all_keys = sorted({k for m in run_maps for k in m})
     completed_durations: List[float] = []
@@ -407,12 +447,8 @@ def censored_restock_analysis(
         "runs_analyzed": len(history),
         "completed_restocks": len(completed_durations),
         "right_censored_stockouts": len(censored_durations),
-        "median_stockout_days": round(_quantile(sorted_done, 0.5), 2)
-        if sorted_done
-        else None,
-        "avg_stockout_days": round(sum(sorted_done) / len(sorted_done), 2)
-        if sorted_done
-        else None,
+        "median_stockout_days": round(_quantile(sorted_done, 0.5), 2) if sorted_done else None,
+        "avg_stockout_days": round(sum(sorted_done) / len(sorted_done), 2) if sorted_done else None,
         "restock_rate_pct": round((len(completed_durations) / total_episodes) * 100, 1)
         if total_episodes
         else None,
@@ -432,8 +468,7 @@ def detect_possibly_delisted(
     full_complete = [
         (m, prods)
         for m, prods in history
-        if m.get("status") == "complete"
-        and m.get("scope", {}).get("requested_pages") is None
+        if m.get("status") == "complete" and m.get("scope", {}).get("requested_pages") is None
     ]
     if len(full_complete) < min_consecutive_misses + 1:
         return []
@@ -454,9 +489,7 @@ def detect_possibly_delisted(
     for key, (last_idx, prod) in ever_seen.items():
         if all(key not in t for t in tail):
             consecutive_misses = len(seen_sets) - 1 - last_idx
-            confidence = (
-                "high" if consecutive_misses >= 3 else "medium"
-            )
+            confidence = "high" if consecutive_misses >= 3 else "medium"
             candidates.append(
                 {
                     "source_key": key,

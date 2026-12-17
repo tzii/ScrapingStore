@@ -2,25 +2,43 @@
 
 Thank you for your interest in contributing!
 
-## Code Style
-- We use `black` for formatting.
-- We use `flake8` for linting.
-- We use `mypy` for static type checking.
+## Development setup
 
-## Development Setup
-1. Create and activate a virtual environment.
-2. Install development dependencies: `pip install -r requirements-dev.txt`.
-3. Install the package locally: `pip install --no-deps -e .`.
+1. Create and activate a virtual environment with Python 3.10 or newer.
+2. Install the package with development extras: `pip install -e ".[dev]"`.
+3. Install Chromium for the browser tests: `python -m playwright install chromium`.
+4. Optionally install the Git hooks: `pre-commit install`.
 
-## Pull Requests
-1. Fork the repo.
-2. Create a feature branch.
-3. Make your changes.
-4. Run tests: `pytest --cov`.
-5. Run checks: `black --check .`, `flake8 .`, and `mypy cleaning scraper visualization *.py`.
-6. Run linting: `pre-commit run --all-files`.
-7. Submit a PR.
+## Checks
 
-Browser regressions require `npm ci --ignore-scripts` and `python -m playwright install chromium`; run `pytest --run-browser --cov` before release. CI also builds source and wheel distributions and exercises the wheel in fresh environments outside the checkout. The smoke script is `scripts/wheel_smoke.py`; run it only after installing the wheel into a clean environment.
+CI runs these on every pull request. Run them before you open one:
 
-Use `python -m scripts.refresh_demo` to update the checked-in showcase from its archived observations. Preserve timestamps and collection provenance; do not describe the archived data as a live collection.
+```bash
+ruff check scrapingstore tests scripts
+ruff format --check scrapingstore tests scripts
+mypy scrapingstore
+pytest --run-browser --cov=scrapingstore
+```
+
+`pre-commit run --all-files` runs Ruff, Ruff's formatter and mypy with the same versions CI uses. Without `--run-browser`, pytest skips the real-Chromium report tests.
+
+CI also builds the source and wheel distributions, installs the wheel into fresh environments on Linux and Windows (Python 3.10 and 3.13), and runs `scripts/wheel_smoke.py` outside the checkout. Run that script only after installing the wheel into a clean environment.
+
+## Pull requests
+
+1. Fork the repo and create a feature branch.
+2. Make your changes and add tests for new behavior.
+3. Run the checks above.
+4. Add an entry to `CHANGELOG.md` for user-visible changes.
+5. Submit a PR.
+
+## Demo report and README previews
+
+The GitHub Pages report in `docs/index.html` is built from the deterministic simulated store (`MockMarket`, seed 42), not from a live collection. After changing the report template or analytics, rebuild it and the README screenshots:
+
+```bash
+python -m scripts.refresh_demo
+python -m scripts.capture_readme
+```
+
+Commit the regenerated `docs/index.html` and `assets/report*.png` with the change that caused them.

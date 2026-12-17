@@ -172,7 +172,9 @@ def test_extract_availability_unknown():
 
 def test_extract_price_four_digits():
     """Test price extraction supports prices of 1000 or more."""
-    html = '<div class="product-card"><h4>Test</h4><span class="price-wrapper">1059.99 €</span></div>'
+    html = (
+        '<div class="product-card"><h4>Test</h4><span class="price-wrapper">1059.99 €</span></div>'
+    )
     card = BeautifulSoup(html, "html.parser").find("div")
     assert StaticScraper._extract_price(card) == 1059.99
 

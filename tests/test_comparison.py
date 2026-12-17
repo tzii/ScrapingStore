@@ -52,9 +52,7 @@ def test_partial_runs_compare_common_keys_and_keep_one_sided_observations(db_man
         ),
     ]
     db_manager.save_collection(old, manifest(products_accepted=3))
-    db_manager.save_collection(
-        new, manifest("new", status="partial", products_accepted=3)
-    )
+    db_manager.save_collection(new, manifest("new", status="partial", products_accepted=3))
     response = invoke(db_manager, ["compare-runs", "run-1", "new"])
     assert response.exit_code == 0, response.output
     result = json.loads(response.stdout)
@@ -102,9 +100,7 @@ def test_empty_different_scope_and_unknown_evidence_remain_explicit():
     )
     assert result["changes"] == []
     assert result["summary"]["only_in_old"] == 1
-    assert any(
-        "different collection scopes" in message for message in result["warnings"]
-    )
+    assert any("different collection scopes" in message for message in result["warnings"])
     result = compare_observations(
         manifest(),
         manifest("new"),

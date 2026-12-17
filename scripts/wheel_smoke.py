@@ -61,7 +61,9 @@ def run() -> None:
     assert "old-run" in cli("runs", "--plain")
     assert json.loads(cli("inspect-run", "old-run", "--products"))["products"][0]["price"] == 10.0
     assert (
-        json.loads(cli("compare-runs", "@prev", "@latest"))["changes"][0]["changes"]["price"]["delta"]
+        json.loads(cli("compare-runs", "@prev", "@latest"))["changes"][0]["changes"]["price"][
+            "delta"
+        ]
         == -10.0
     )
     cli("export")

@@ -61,9 +61,7 @@ def test_later_catalog_updates_preserve_full_original_evidence(db_manager):
         scraped_at=datetime(2026, 9, 9, 10, tzinfo=timezone.utc),
     )
     db_manager.save_collection([first], manifest())
-    db_manager.save_collection(
-        [second], manifest("run-2", started_at="2026-09-09T10:00:00Z")
-    )
+    db_manager.save_collection([second], manifest("run-2", started_at="2026-09-09T10:00:00Z"))
 
     current = db_manager.get_all_products()
     assert len(current) == 1
@@ -94,9 +92,7 @@ def test_identical_old_retry_never_rewinds_current_catalog(db_manager):
     first_manifest = manifest()
     db_manager.save_collection([first], first_manifest)
     second = product("run-2", name="Latest title", price=50)
-    db_manager.save_collection(
-        [second], manifest("run-2", started_at="2026-09-09T10:00:00Z")
-    )
+    db_manager.save_collection([second], manifest("run-2", started_at="2026-09-09T10:00:00Z"))
 
     # Key ordering is irrelevant, and callers can pass the archived manifest back.
     archived = db_manager.get_run("run-1")
@@ -125,9 +121,7 @@ def test_older_collection_finishing_later_archives_without_rewinding_catalog(
         scraped_at=datetime.fromisoformat(newer_time),
     )
     older = product("older", scraped_at=datetime.fromisoformat(older_time))
-    previously_unseen = product(
-        "older", source_id="only-in-older", scraped_at=older.scraped_at
-    )
+    previously_unseen = product("older", source_id="only-in-older", scraped_at=older.scraped_at)
     db_manager.save_collection([newer], manifest("newer", started_at=newer_time))
     db_manager.save_collection(
         [older, previously_unseen],
@@ -144,9 +138,7 @@ def test_older_collection_finishing_later_archives_without_rewinding_catalog(
     assert catalog["only-in-older"].last_run_id == "older"
     assert db_manager.get_latest_run()["run_id"] == "newer"
     assert db_manager.get_run("older")["products_accepted"] == 2
-    assert [
-        item.model_dump(mode="json") for item in db_manager.get_run_products("older")
-    ] == [
+    assert [item.model_dump(mode="json") for item in db_manager.get_run_products("older")] == [
         older.model_dump(mode="json"),
         previously_unseen.model_dump(mode="json"),
     ]
@@ -167,11 +159,7 @@ def test_equal_observation_instants_keep_last_write_wins_across_offsets(db_manag
     assert saved.last_run_id == "run-2"
     assert saved.scraped_at == first.scraped_at
     assert db_manager.get_run_products("run-1")[0].price == 12.5
-    assert (
-        db_manager.get_run_products("run-2")[0]
-        .scraped_at.isoformat()
-        .endswith("+02:00")
-    )
+    assert db_manager.get_run_products("run-2")[0].scraped_at.isoformat().endswith("+02:00")
 
 
 @pytest.mark.parametrize("count", [0, 2, True])
@@ -189,9 +177,7 @@ def test_conflicting_retry_rejected_without_changing_evidence(db_manager, change
     products = [product(price=99)] if changed == "product" else [original]
     if changed == "omitted_product":
         products = []
-    attempted_manifest = (
-        manifest(status="partial") if changed == "manifest" else manifest()
-    )
+    attempted_manifest = manifest(status="partial") if changed == "manifest" else manifest()
 
     with pytest.raises(ValueError, match="immutable"):
         db_manager.save_collection(products, attempted_manifest)
@@ -228,13 +214,9 @@ def test_database_failure_rolls_back_catalog_run_and_observations(db_manager):
 def test_invalid_json_and_duplicate_identities_cannot_partially_save(db_manager):
     db_manager.save_collection([product()], manifest())
     with pytest.raises(ValueError, match="JSON"):
-        db_manager.save_collection(
-            [product(price=99)], manifest("run-2", score=float("nan"))
-        )
+        db_manager.save_collection([product(price=99)], manifest("run-2", score=float("nan")))
     with pytest.raises(ValueError, match="duplicate source keys"):
-        db_manager.save_collection(
-            [product(price=99), product(price=100)], manifest("run-2")
-        )
+        db_manager.save_collection([product(price=99), product(price=100)], manifest("run-2"))
     assert db_manager.get_run("run-2") is None
     assert db_manager.get_all_products()[0].price == 12.5
 
@@ -246,18 +228,12 @@ def test_empty_history_is_distinguishable_from_missing_and_legacy_runs(db_manage
     db_manager.save_run(manifest("legacy", status="empty", products_accepted=0))
     with pytest.raises(ValueError, match="no supported observation history"):
         db_manager.get_run_products("legacy")
-    db_manager.save_collection(
-        [], manifest("empty", status="empty", products_accepted=0)
-    )
+    db_manager.save_collection([], manifest("empty", status="empty", products_accepted=0))
     assert db_manager.get_run_products("empty") == []
-    db_manager.save_collection(
-        [], manifest("empty", status="empty", products_accepted=0)
-    )
+    db_manager.save_collection([], manifest("empty", status="empty", products_accepted=0))
     assert db_manager.get_all_products() == []
     with pytest.raises(ValueError, match="immutable"):
-        db_manager.save_collection(
-            [], manifest("legacy", status="empty", products_accepted=0)
-        )
+        db_manager.save_collection([], manifest("legacy", status="empty", products_accepted=0))
 
 
 def test_manifest_only_api_cannot_mutate_or_falsely_mark_archives(db_manager):
@@ -319,16 +295,9 @@ def test_existing_database_gets_additive_history_without_fabricated_snapshots(tm
 
         assert inspect(db.engine).has_table("productobservation")
         with db.engine.connect() as connection:
-            assert (
-                connection.execute(text("SELECT * FROM product")).all() == old_catalog
-            )
-            assert (
-                connection.execute(text("SELECT * FROM collectionrun")).all()
-                == old_runs
-            )
-            assert (
-                connection.execute(text("SELECT * FROM productobservation")).all() == []
-            )
+            assert connection.execute(text("SELECT * FROM product")).all() == old_catalog
+            assert connection.execute(text("SELECT * FROM collectionrun")).all() == old_runs
+            assert connection.execute(text("SELECT * FROM productobservation")).all() == []
         with pytest.raises(ValueError, match="no supported observation history"):
             db.get_run_products("legacy")
         db.save_collection([product("new", price=20)], manifest("new"))
@@ -343,10 +312,7 @@ def test_concurrent_identical_retries_archive_only_once(tmp_path):
         db.init_db()
         observed = product()
         with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [
-                pool.submit(db.save_collection, [observed], manifest())
-                for _ in range(2)
-            ]
+            futures = [pool.submit(db.save_collection, [observed], manifest()) for _ in range(2)]
             for future in futures:
                 future.result()
         assert len(db.list_runs()) == 1
@@ -360,9 +326,7 @@ def test_concurrent_identical_retries_archive_only_once(tmp_path):
 
 
 @pytest.mark.parametrize("consumer", ["snapshot", "export"])
-def test_catalog_and_metadata_share_snapshot_during_concurrent_collection(
-    tmp_path, consumer
-):
+def test_catalog_and_metadata_share_snapshot_during_concurrent_collection(tmp_path, consumer):
     db = DatabaseManager(f"sqlite:///{tmp_path / 'snapshot.db'}")
     first_read = Event()
     writer_finished = Event()
@@ -382,14 +346,10 @@ def test_catalog_and_metadata_share_snapshot_during_concurrent_collection(
             finally:
                 writer_finished.set()
 
-        def after_query(
-            connection, cursor, statement, parameters, context, executemany
-        ):
+        def after_query(connection, cursor, statement, parameters, context, executemany):
             if statement.startswith("SELECT product.") and not first_read.is_set():
                 first_read.set()
-                assert writer_finished.wait(
-                    timeout=30
-                ), "Concurrent writer did not finish"
+                assert writer_finished.wait(timeout=30), "Concurrent writer did not finish"
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             writer = pool.submit(save_newer_collection)
@@ -405,9 +365,7 @@ def test_catalog_and_metadata_share_snapshot_during_concurrent_collection(
                     with destination.open(encoding="utf-8-sig", newline="") as stream:
                         rows = list(csv.DictReader(stream))
                     assert [row["name"] for row in rows] == ["Original title"]
-                    metadata = json.loads(
-                        destination.with_suffix(".manifest.json").read_text()
-                    )
+                    metadata = json.loads(destination.with_suffix(".manifest.json").read_text())
                     assert metadata["latest_collection"]["run_id"] == "run-1"
             finally:
                 first_read.set()

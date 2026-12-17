@@ -87,5 +87,5 @@ def pytest_addoption(parser):
         "--run-browser",
         action="store_true",
         default=False,
-        help="Run dashboard browser tests (requires npm ci and Playwright Chromium).",
+        help="Run report browser tests (requires Playwright Chromium).",
     )

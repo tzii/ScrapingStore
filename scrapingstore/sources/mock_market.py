@@ -209,8 +209,7 @@ class MockMarket:
         )
         active_skus = [sku for sku in self._catalog if sku.listed]
         chunks = [
-            active_skus[i : i + self.per_page]
-            for i in range(0, len(active_skus), self.per_page)
+            active_skus[i : i + self.per_page] for i in range(0, len(active_skus), self.per_page)
         ]
         drift_prices = epoch == 3
         lazy_images = epoch == 0
@@ -228,7 +227,9 @@ class MockMarket:
             page: PageResult = self.adapter.parse_page(raw_html, url, page_idx)
             page.http_status = 200
             page.attempts = 2 if (epoch == 2 and page_idx == 3) else 1
-            page.elapsed_ms = round(35.0 + page_idx * 12.5 + (180.0 if epoch == 2 and page_idx == 3 else 0.0), 2)
+            page.elapsed_ms = round(
+                35.0 + page_idx * 12.5 + (180.0 if epoch == 2 and page_idx == 3 else 0.0), 2
+            )
             for prod in page.products:
                 prod.scraped_at = run_time
                 prod.last_run_id = run.run_id

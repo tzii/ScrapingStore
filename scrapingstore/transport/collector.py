@@ -32,16 +32,8 @@ class BaseScraper(ABC):
         settings = get_settings()
         max_att = settings.max_retries + 1 if max_attempts is None else max_attempts
         req_timeout = float(settings.default_timeout) if timeout is None else float(timeout)
-        if (
-            page_budget < 1
-            or run_timeout <= 0
-            or max_att < 1
-            or req_timeout <= 0
-            or delay < 0
-        ):
-            raise ValueError(
-                "Collection limits must be positive; delay must be non-negative"
-            )
+        if page_budget < 1 or run_timeout <= 0 or max_att < 1 or req_timeout <= 0 or delay < 0:
+            raise ValueError("Collection limits must be positive; delay must be non-negative")
         self.last_run: Optional[ScrapeRunResult] = None
         self.base_url = base_url if base_url is not None else settings.base_url
         self.delay = delay
@@ -85,13 +77,9 @@ class BaseScraper(ABC):
         pass
 
     @staticmethod
-    def stopping_reason(
-        run: ScrapeRunResult, seen: set[str], result: PageResult
-    ) -> Optional[str]:
+    def stopping_reason(run: ScrapeRunResult, seen: set[str], result: PageResult) -> Optional[str]:
         if result.fingerprint and result.fingerprint in seen:
-            result.errors.append(
-                "repeated_page: source repeated previously collected content"
-            )
+            result.errors.append("repeated_page: source repeated previously collected content")
             return "repeated_page"
         if result.fingerprint:
             seen.add(result.fingerprint)
@@ -131,13 +119,8 @@ class AutoScraper(BaseScraper):
         self._active = static
         try:
             probe = static.scrape(max_pages=1 if (max_pages or 2) > 1 else max_pages)
-            needs_browser = (
-                probe.status == "failed"
-                and any(
-                    "layout_unrecognized" in err
-                    for page in probe.pages
-                    for err in page.errors
-                )
+            needs_browser = probe.status == "failed" and any(
+                "layout_unrecognized" in err for page in probe.pages for err in page.errors
             )
             if not needs_browser:
                 if max_pages == 1 or probe.stop_reason == "source_end":

@@ -179,9 +179,7 @@ def detect_smells(
             )
 
     # 6. Legacy or weak identity dominance
-    weak_or_legacy = sum(
-        1 for r in rows if r.get("identity_kind") not in ("native", "url")
-    )
+    weak_or_legacy = sum(1 for r in rows if r.get("identity_kind") not in ("native", "url"))
     if weak_or_legacy > 0 and weak_or_legacy / n >= 0.5:
         smells.append(
             DataSmell(

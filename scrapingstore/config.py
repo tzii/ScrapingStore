@@ -15,9 +15,7 @@ from scrapingstore import __version__
 logger = logging.getLogger("scrapingstore.config")
 
 DEFAULT_BASE_URL = "https://sandbox.oxylabs.io/products"
-DEFAULT_USER_AGENT = (
-    f"ScrapingStore/{__version__} (+https://github.com/tzii/ScrapingStore)"
-)
+DEFAULT_USER_AGENT = f"ScrapingStore/{__version__} (+https://github.com/tzii/ScrapingStore)"
 
 _dotenv_loaded = False
 
@@ -96,21 +94,9 @@ class Settings:
         if load_env:
             load_workspace_dotenv()
         package_dir = Path(__file__).resolve().parent
-        project_dir = (
-            Path(os.getenv("SCRAPINGSTORE_HOME", str(Path.cwd())))
-            .expanduser()
-            .resolve()
-        )
-        data_dir = (
-            Path(os.getenv("DATA_DIR", str(project_dir / "data")))
-            .expanduser()
-            .resolve()
-        )
-        docs_dir = (
-            Path(os.getenv("DOCS_DIR", str(project_dir / "docs")))
-            .expanduser()
-            .resolve()
-        )
+        project_dir = Path(os.getenv("SCRAPINGSTORE_HOME", str(Path.cwd()))).expanduser().resolve()
+        data_dir = Path(os.getenv("DATA_DIR", str(project_dir / "data"))).expanduser().resolve()
+        docs_dir = Path(os.getenv("DOCS_DIR", str(project_dir / "docs"))).expanduser().resolve()
         templates_dir = package_dir / "report" / "templates"
         db_name = os.getenv("DB_NAME", "products.db")
         db_path = data_dir / db_name

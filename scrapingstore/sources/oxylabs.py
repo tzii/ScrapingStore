@@ -100,9 +100,7 @@ def parse_card(card: Tag, listing_url: str) -> Product:
     if link and link.get("href"):
         parsed = urlsplit(urljoin(listing_url, str(link["href"])))
         if parsed.scheme in ("https", "http"):
-            product_url = urlunsplit(
-                (parsed.scheme, parsed.netloc, parsed.path, parsed.query, "")
-            )
+            product_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, ""))
             native = re.fullmatch(r"/products/(\d+)", parsed.path)
             if native and not parsed.query:
                 source_id = source_id or native.group(1)
@@ -163,9 +161,7 @@ def parse_page(content: Union[str, bytes], url: str, number: int) -> PageResult:
     if not cards:
         result.status = "empty" if empty else "failed"
         if not empty:
-            result.errors.append(
-                "layout_unrecognized: no product cards or confirmed empty state"
-            )
+            result.errors.append("layout_unrecognized: no product cards or confirmed empty state")
         return result
     for index, card in enumerate(cards):
         try:
@@ -174,13 +170,9 @@ def parse_page(content: Union[str, bytes], url: str, number: int) -> PageResult:
             result.errors.append(f"card {index + 1}: {exc}")
             result.rejected_cards += 1
     result.status = (
-        "partial"
-        if result.errors and result.products
-        else "failed" if result.errors else "success"
+        "partial" if result.errors and result.products else "failed" if result.errors else "success"
     )
-    evidence = [
-        (p.source_id, p.product_url, p.name, p.price_raw) for p in result.products
-    ]
+    evidence = [(p.source_id, p.product_url, p.name, p.price_raw) for p in result.products]
     if evidence:
         result.fingerprint = hashlib.sha256(
             json.dumps(evidence, sort_keys=True).encode()
@@ -198,7 +190,5 @@ class OxylabsAdapter:
     def page_url(self, base_url: str, number: int) -> str:
         return default_page_url(base_url, number)
 
-    def parse_page(
-        self, content: Union[str, bytes], url: str, number: int
-    ) -> PageResult:
+    def parse_page(self, content: Union[str, bytes], url: str, number: int) -> PageResult:
         return parse_page(content, url, number)

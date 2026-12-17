@@ -71,8 +71,14 @@ def run_tui(db: DatabaseManager, *, console: Console | None = None) -> None:
             if not smells:
                 con.print("[green]No structural data smells detected.[/green]")
             for s in smells:
-                color = "red" if s.severity == "error" else ("yellow" if s.severity == "warn" else "cyan")
-                con.print(f"[{color}][{s.severity.upper()}][/{color}] [bold]{s.title}[/bold] ({s.metric}) — {s.detail}")
+                color = (
+                    "red"
+                    if s.severity == "error"
+                    else ("yellow" if s.severity == "warn" else "cyan")
+                )
+                con.print(
+                    f"[{color}][{s.severity.upper()}][/{color}] [bold]{s.title}[/bold] ({s.metric}) — {s.detail}"
+                )
             continue
         if cmd == "top":
             n = int(args[0]) if args and args[0].isdigit() else 10

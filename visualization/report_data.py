@@ -29,9 +29,7 @@ def _normalize_products_df(df: Any) -> List[Dict[str, Any]]:
     return [_normalize_row(r) for r in records]
 
 
-def _build_context(
-    rows: Any, generated_at: Optional[Any] = None
-) -> Dict[str, Any]:
+def _build_context(rows: Any, generated_at: Optional[Any] = None) -> Dict[str, Any]:
     if hasattr(rows, "to_dict"):
         rows = _normalize_products_df(rows)
     return _core_build_context(rows, generated_at=generated_at)
