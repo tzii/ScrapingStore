@@ -869,3 +869,136 @@ def test_a_request_owns_the_pacer_until_it_ends():
     assert len(spans) == 2
     first, second = sorted(spans)
     assert first[0] >= ended and second[0] >= first[1]
+
+
+# --- Issue #15: any 5xx slows the run down, not only those that are retried ---
+
+
+@pytest.mark.parametrize("status", [429, 500, 504, 505, 507, 520, 599])
+def test_a_429_and_every_5xx_need_a_backoff(status):
+    assert _rate_limit.needs_backoff(status)
+
+
+@pytest.mark.parametrize("status", [200, 304, 404, 410, 499, 600, 999])
+def test_other_statuses_need_no_backoff(status):
+    assert not _rate_limit.needs_backoff(status)
+
+
+@pytest.mark.parametrize("retry_after", [{}, {"Retry-After": "soon"}], ids=["none", "unreadable"])
+def test_a_5xx_that_is_not_retried_still_holds_back_the_next_page(site, monkeypatch, retry_after):
+    """A 507 was followed by the next page after `delay` alone, with no backoff."""
+    monkeypatch.setenv("RETRY_BACKOFF", "0.6")
+
+    def respond(path: str, count: int) -> Reply:
+        return (507, retry_after, b"full") if page_number(path) == 1 else listing(path, count)
+
+    site.routes["/products"] = respond
+    run = _static(site, delay=0, max_attempts=3).scrape(max_pages=2)
+    assert [(p.http_status, p.attempts) for p in run.pages] == [(507, 1), (200, 1)]
+    assert site.paths() == ["/products", "/products?page=2"]  # 507 is not requested again
+    assert site.gaps()[0] >= 0.6 - JITTER
+
+
+def _detail_fetcher(site: LoopbackSite, **kwargs: Any) -> Any:
+    import requests
+
+    from scrapingstore.transport.details import HttpDetailFetcher
+
+    session = requests.Session()
+    session.trust_env = False
+    return HttpDetailFetcher(session, timeout=5, **kwargs)
+
+
+def test_a_detail_page_5xx_that_is_not_retried_holds_back_the_next_product(site, monkeypatch):
+    monkeypatch.setenv("RETRY_BACKOFF", "0.6")
+    site.routes["/products/1"] = lambda path, count: (507, {}, b"full")
+    site.routes["/products/2"] = lambda path, count: html("<h2>Two</h2>")
+    fetch = _detail_fetcher(site, delay=0)
+    assert fetch(site.url("/products/1")).errors == ["HTTP 507"]
+    assert fetch(site.url("/products/2")).http_status == 200
+    assert site.paths() == ["/products/1", "/products/2"]
+    assert site.gaps()[0] >= 0.6 - JITTER
+
+
+# --- Issue #14: a scraper given robots.txt rules keeps their pace without the CLI's help ---
+
+
+def _robots(**kwargs: Any) -> Any:
+    return _rate_limit.RobotsPolicy("ScrapingStore/test", **kwargs)
+
+
+@pytest.mark.parametrize("scraper_class", [StaticScraper, AutoScraper])
+def test_a_scraper_used_directly_keeps_the_crawl_delay(
+    site, real_robots, monkeypatch, scraper_class
+):
+    """With Crawl-delay: 0.3 the requests arrived 0.001, 0.027 and 0.026 s apart."""
+    _no_proxy_sessions(monkeypatch)
+    site.routes["/robots.txt"] = lambda path, count: (
+        200,
+        {},
+        b"User-agent: *\nCrawl-delay: 0.3\nDisallow: /private",
+    )
+    site.routes["/products"] = listing
+    scraper = scraper_class(site.url("/products"), delay=0.025, timeout=5, robots=_robots())
+    run = scraper.scrape(max_pages=3)
+    assert run.status == "complete"
+    assert site.paths() == ["/robots.txt", "/products", "/products?page=2", "/products?page=3"]
+    assert min(site.gaps()) >= 0.3 - JITTER
+    assert run.manifest()["configuration"]["delay"] == 0.3  # the delay the run really used
+
+
+def test_a_shorter_crawl_delay_does_not_shorten_the_delay(site, real_robots):
+    site.routes["/robots.txt"] = lambda path, count: (200, {}, b"User-agent: *\nCrawl-delay: 0")
+    site.routes["/products"] = listing
+    run = _static(site, delay=0.3, robots=_robots()).scrape(max_pages=2)
+    assert min(site.gaps()) >= 0.3 - JITTER and len(site.arrivals) == 3
+    assert run.configuration["delay"] == 0.3
+
+
+def test_a_scraper_used_directly_waits_out_a_retry_after_on_robots_txt(site, real_robots):
+    site.routes["/robots.txt"] = lambda path, count: (404, {"Retry-After": "1"}, b"")
+    site.routes["/products"] = listing
+    _static(site, delay=0, robots=_robots()).scrape(max_pages=1)
+    assert site.paths() == ["/robots.txt", "/products"]
+    assert site.gaps()[0] >= 1.0
+
+
+def test_a_direct_run_s_time_limit_bounds_robots_txt_and_is_not_held_against_the_site(
+    site, real_robots
+):
+    """The limit ends the run as "deadline", not as a site that forbids crawling, and a later
+    run with the same policy reads robots.txt again instead of keeping that answer."""
+    import time
+
+    site.routes["/robots.txt"] = lambda path, count: (
+        200,
+        {DRIP: "0.2"} if count == 1 else {},
+        b"User-agent: *\nDisallow: /private",
+    )
+    site.routes["/products"] = listing
+    policy = _robots()
+    started = time.monotonic()
+    first = _static(site, delay=0, robots=policy, run_timeout=0.5).scrape(max_pages=1)
+    assert time.monotonic() - started < 2
+    assert first.stop_reason == "deadline" and site.paths() == ["/robots.txt"]
+    assert "run deadline exceeded while robots.txt was fetched" in first.errors[0]
+
+    second = _static(site, delay=0, robots=policy).scrape(max_pages=1)
+    assert second.status == "complete"
+    assert site.paths() == ["/robots.txt", "/robots.txt", "/products"]
+
+
+def test_a_page_robots_txt_forbids_is_still_reported_as_such(site, real_robots):
+    site.routes["/robots.txt"] = lambda path, count: (200, {}, b"User-agent: *\nDisallow: /p")
+    run = _static(site, delay=0, robots=_robots()).scrape(max_pages=1)
+    assert run.stop_reason == "robots_disallowed" and site.paths() == ["/robots.txt"]
+
+
+def test_detail_pages_fetched_directly_keep_the_crawl_delay(site, real_robots):
+    site.routes["/robots.txt"] = lambda path, count: (200, {}, b"User-agent: *\nCrawl-delay: 0.3")
+    for path in ("/products/1", "/products/2"):
+        site.routes[path] = lambda path, count: html("<h2>One</h2>")
+    fetch = _detail_fetcher(site, delay=0, robots=_robots())
+    assert [fetch(site.url(f"/products/{n}")).http_status for n in (1, 2)] == [200, 200]
+    assert site.paths() == ["/robots.txt", "/products/1", "/products/2"]
+    assert min(site.gaps()) >= 0.3 - JITTER

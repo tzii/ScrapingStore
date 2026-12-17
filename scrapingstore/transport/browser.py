@@ -32,6 +32,7 @@ from scrapingstore.transport.rate_limit import (
     RequestPacer,
     RobotsPolicy,
     as_sent,
+    needs_backoff,
     retry_after_seconds,
     retry_delay,
 )
@@ -211,7 +212,7 @@ class BrowserScraper(BaseScraper):
         asked = retry_after_seconds(response.headers.get("retry-after"))
         if asked is not None:
             pacer.cool_down(asked)
-        elif response.status in TRANSIENT_STATUSES:
+        elif needs_backoff(response.status):
             pacer.cool_down(retry_delay(attempt, None))
 
     def _release_page_slot(self, page: Page) -> None:
@@ -384,7 +385,7 @@ class BrowserScraper(BaseScraper):
                 (
                     (n, reason)
                     for n in numbers
-                    if (reason := self.robots_block(self.page_url(n))) is not None
+                    if (reason := self.listing_block(n, deadline)) is not None
                 ),
                 None,
             )
@@ -392,7 +393,7 @@ class BrowserScraper(BaseScraper):
                 numbers = [n for n in numbers if n < blocked[0]]
                 run.errors.append(blocked[1])
                 if not numbers:
-                    return "robots_disallowed"
+                    return self.blocked_reason(deadline)
             completed: list[PageResult] = []
 
             async def collect(number: int, batch: list[PageResult] = completed) -> None:

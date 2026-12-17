@@ -19,6 +19,7 @@ from scrapingstore.transport.collector import BaseScraper
 from scrapingstore.transport.rate_limit import (
     REDIRECT_STATUSES,
     TRANSIENT_STATUSES,
+    needs_backoff,
     retry_after_seconds,
     retry_delay,
 )
@@ -32,8 +33,8 @@ class StaticScraper(BaseScraper):
     Every request (each page and each retry) waits on the run's pacer, so it starts at least
     `delay` seconds after the previous request started and after its response arrived. A
     429/5xx cooldown only ever adds to that, and it holds even when the page is not retried
-    (the last attempt), so the next page waits too. Redirects are not followed: the page is
-    recorded as failed with the target it pointed to.
+    (the last attempt, or a 5xx such as 507), so the next page waits too. Redirects are not
+    followed: the page is recorded as failed with the target it pointed to.
     """
 
     def __init__(self, base_url: Optional[str] = None, delay: float = 1.0, **kwargs):
@@ -69,10 +70,10 @@ class StaticScraper(BaseScraper):
             for number in range(first, limit + 1):
                 if not self.remaining(deadline):
                     return run.finish("deadline")
-                blocked = self.robots_block(self.page_url(number))
+                blocked = self.listing_block(number, deadline)
                 if blocked:
                     run.errors.append(blocked)
-                    return run.finish("robots_disallowed")
+                    return run.finish(self.blocked_reason(deadline))
                 # Claim the page's first slot here, so a cancellation during the wait is not
                 # recorded as a request.
                 if not self.pacer.wait_sync(deadline):
@@ -183,6 +184,8 @@ class StaticScraper(BaseScraper):
                     return result
                 result.errors = [f"HTTP {response.status_code}"]
                 if response.status_code not in TRANSIENT_STATUSES:
+                    if needs_backoff(response.status_code):  # not retried, but the next page waits
+                        self.pacer.cool_down(retry_delay(attempt, retry_after))
                     return result
             except (requests.Timeout, requests.ConnectionError) as exc:
                 result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)

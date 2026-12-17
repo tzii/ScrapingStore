@@ -28,6 +28,7 @@ from scrapingstore.transport.rate_limit import (
     TRANSIENT_STATUSES,
     RequestPacer,
     RobotsPolicy,
+    needs_backoff,
     retry_after_seconds,
     retry_delay,
 )
@@ -221,7 +222,7 @@ class HttpDetailFetcher:
     def __call__(self, url: str) -> FetchOutcome:
         outcome = FetchOutcome()
         if self.robots is not None:
-            decision = self.robots.check(url)
+            decision = self.robots.check_paced(url, self.pacer, deadline=self.deadline)
             if not decision.allowed:
                 outcome.skipped = True
                 outcome.errors = [f"robots_disallowed: {decision.robots_url} forbids this page"]
@@ -291,6 +292,8 @@ class HttpDetailFetcher:
                     return outcome
                 outcome.errors = [f"HTTP {response.status_code}"]
                 if response.status_code not in TRANSIENT_STATUSES:
+                    if needs_backoff(response.status_code):  # the next product's page waits
+                        self.pacer.cool_down(retry_delay(attempt, retry_after))
                     return outcome
             # Transient failure: cool down before the next request to this host, whether it
             # is a retry of this page or the next product's page.
