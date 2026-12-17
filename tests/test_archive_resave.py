@@ -67,7 +67,13 @@ class Saved:
         if how == "missing":
             self.sql("DELETE FROM rawpageblob WHERE sha256 = ?", sha)
         else:
-            content = gzip.compress(b"another page") if how == "other page" else b"not gzip"
+            # SQLite keeps any type in any column: damage may leave text or a number there.
+            content = {
+                "other page": gzip.compress(b"another page"),
+                "not gzip": b"not gzip",
+                "text": "not gzip",
+                "number": 1.5,
+            }[how]
             self.sql("UPDATE rawpageblob SET content_gz = ? WHERE sha256 = ?", content, sha)
 
     def rows(self):
@@ -82,7 +88,7 @@ def saved(tmp_path):
 
 
 @pytest.mark.parametrize("which", ["page", "detail"])
-@pytest.mark.parametrize("how", ["other page", "not gzip", "missing"])
+@pytest.mark.parametrize("how", ["other page", "not gzip", "text", "number", "missing"])
 def test_a_damaged_page_is_reported_and_then_repaired(saved, which, how):
     saved.damage(getattr(saved, which), how)
     damaged = saved.rows()
@@ -114,9 +120,10 @@ def test_saving_an_intact_run_again_changes_nothing(saved):
     assert saved.rows() == before
 
 
-def test_reparse_says_that_the_only_page_is_damaged(saved, tmp_path, monkeypatch):
+@pytest.mark.parametrize("how", ["other page", "text"])
+def test_reparse_says_that_the_only_page_is_damaged(saved, tmp_path, monkeypatch, how):
     """It said "no archived raw HTML blobs", as if the page had never been kept."""
-    saved.damage(saved.page, "other page")
+    saved.damage(saved.page, how)
     with pytest.raises(RawBlobMismatch, match="raw_blob_corrupt"):
         ArchiveTransport(saved.db).replay(saved.run_id)
 

@@ -89,9 +89,11 @@ class RawBlobMismatch(ValueError):
     """Stored raw HTML whose bytes no longer have the digest it is stored under."""
 
 
-def _decompress(content_gz: Optional[bytes]) -> Optional[bytes]:
+def _decompress(content_gz: object) -> Optional[bytes]:
+    """The archived bytes, or None when they cannot be read. SQLite keeps whatever a damaged
+    row holds, so the stored value may be text or a number instead of gzipped bytes."""
     try:
-        return gzip.decompress(content_gz) if content_gz is not None else None
+        return gzip.decompress(content_gz) if isinstance(content_gz, bytes) else None
     except (OSError, EOFError, zlib.error):
         return None
 
