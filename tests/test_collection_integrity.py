@@ -208,6 +208,12 @@ def test_price_contract(raw, expected, status):
         ("Out of stock. Of the original frames 3 are left-hurry!", "Unknown"),
         ("In stock. Image 2 is left\u2010aligned.", "In Stock"),
         ("Out of stock. Picture #2 is left\u2011of\u2011center.", "Out of Stock"),
+        ("In stock. Image 2 is left-facing.", "In Stock"),
+        ("Out of stock. Picture #2 is left-centered.", "Out of Stock"),
+        ("In stock. Image 2 is left-to-right.", "In Stock"),
+        ("Out of stock. Image 2 is left-bottom.", "Out of Stock"),
+        ("In stock. Of the original frames 3 are left facing the wall.", "Unknown"),
+        ("In stock. Of the original frames 0 are left-top quality!", "Unknown"),
     ],
 )
 def test_availability_conflicts(raw, expected):
