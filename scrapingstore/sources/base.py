@@ -176,6 +176,12 @@ _QUANTITY_LEFT = (
 # follows it is never a space, so no match is lost.
 _GAP = r"[^\S\n]"
 _LAYOUT_WORD = r"(?:of|aligned|justified|hand|handed|side|most)"
+# Layout only after a hyphen ("left-facing"): "3 are left facing the wall" is a count. "top"
+# and its like must end the phrase: "0 are left-top quality" is a count.
+_LAYOUT_COMPOUND = (
+    r"(?:align|justify|center|centre|centered|centred|facing|leaning|pointing|oriented|sided"
+    rf"|tilted|slanted|bound|to[-\u2010]right|(?:top|bottom|front|rear)\b(?!{_GAP}+[a-z]))"
+)
 
 
 def _spaces(name: str) -> str:
@@ -187,7 +193,7 @@ _IMAGE_DIRECTION = re.compile(
     rf"|illustration|diagram)s?\.?{_spaces('a')}(?:#{_spaces('b')})?(?:\d+|one|two|three"
     rf"|four|five|six|seven|eight|nine|ten){_GAP}{_spaces('c')}"
     rf"(?=(?:is|are){_GAP}{_spaces('d')}(?:(?:in|{_DIRECTION_WORD}|{_POSITION_WORD})\b"
-    rf"|left(?:[-\u2010]|{_GAP}{_spaces('e')}){_LAYOUT_WORD}\b)"
+    rf"|left(?:[-\u2010]{_LAYOUT_COMPOUND}|(?:[-\u2010]|{_GAP}{_spaces('e')}){_LAYOUT_WORD})\b)"
     rf"|(?:in|{_DIRECTION_WORD}|{_POSITION_WORD})\b)"
     rf"(?:(?:is|are){_GAP}{_spaces('f')})?(?:(?:on|at|to|in){_GAP}+)?"
     rf"(?:(?:the|your|my|our|their|his|her|its){_GAP}+)?(?:{_POSITION_WORD}{_GAP}+)?left\b"
