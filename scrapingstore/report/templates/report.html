@@ -322,7 +322,7 @@ figure.chart h2 { font-size: 15px; margin: 0 0 6px; }
 .plot .b-in, .plot .b-done { fill: var(--ink-2); }
 .plot .b-out { fill: var(--line); }
 .plot .b-unk { fill: var(--hair); }
-.plot .b-open { fill: transparent; stroke: var(--ink-2); stroke-width: 1.5; }
+.plot .b-open, .plot .b-gone { fill: transparent; stroke: var(--ink-2); stroke-width: 1.5; }
 
 .plot .dot {
   fill: var(--ink-2); stroke: var(--bg); stroke-width: 1.5;
@@ -609,10 +609,15 @@ footer .linkbtn:hover { color: var(--ink); }
         <div class="key" id="changes-key" aria-hidden="true"></div>
         <svg class="plot" id="chart-changes" role="img" aria-label="Price drops and rises in each run"></svg>
       </figure>
-      <figure class="chart">
+      <figure class="chart" id="stock">
         <h2 id="stock-title">Stock</h2>
         <div class="key" id="stock-key" aria-hidden="true"></div>
         <svg class="plot" id="chart-stock" role="img" aria-label="Products in stock and sold out in each run"></svg>
+      </figure>
+      <figure class="chart" id="listing" hidden>
+        <h2 id="listing-title">Products listed</h2>
+        <div class="key" id="listing-key" aria-hidden="true"></div>
+        <svg class="plot" id="chart-listing" role="img" aria-label="Products that appeared and that were not seen in each run"></svg>
       </figure>
     </section>
 
@@ -1181,6 +1186,31 @@ footer .linkbtn:hover { color: var(--ink); }
     });
     return s;
   });
+  // A source that never says what is in stock (a feed of digital games) gets the listing
+  // chart instead of a stock chart in which every product is unknown.
+  var STOCK_KNOWN = STOCK.some(function (st) { return st.inStock + st.soldOut > 0; });
+  // Against the run before: products never seen earlier, products back after a run that did
+  // not see them, and products that run saw and this one did not. The latest run's fresh and
+  // gone are the headline's "new products appeared" and "weren't seen".
+  var LISTING = runs.map(function (_, i) {
+    var c = { fresh: 0, again: 0, gone: 0 };
+    if (i) rows.forEach(function (r) {
+      if (!r.comparable) return;
+      var before = r.cells[i - 1], now = r.cells[i];
+      if (now && !before) { if (r.first === i) c.fresh++; else c.again++; }
+      else if (before && !now) c.gone++;
+    });
+    return c;
+  });
+
+  // A count axis with room above zero for `upMax` and below it for `dnMax`.
+  function countScale(upMax, dnMax, top, bottom) {
+    var step = niceStep(Math.max(upMax, dnMax, 1), 2, [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000]);
+    var hi = Math.ceil(upMax / step) * step, lo = -Math.ceil(dnMax / step) * step;
+    if (hi === lo) hi = step;
+    var unit = (bottom - top) / (hi - lo), y0 = bottom + lo * unit;
+    return { step: step, lo: lo, hi: hi, unit: unit, y0: y0, y: function (v) { return y0 - v * unit; } };
+  }
 
   function drawIndex(shouldAnim) {
     var svg = $('chart-index'), W = plotWidth(svg), H = 160, top = PAD.t, bottom = H - PAD.b;
@@ -1256,13 +1286,9 @@ footer .linkbtn:hover { color: var(--ink); }
       gaps += c.up_gap + c.down_gap;
     });
     // Rises go up from zero, drops go down; the axis shows counts on both sides.
-    var step = niceStep(Math.max(upMax, dnMax, 1), 2, [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000]);
-    var hi = Math.ceil(upMax / step) * step, lo = -Math.ceil(dnMax / step) * step;
-    if (hi === lo) hi = step;
-    var unit = (bottom - top) / (hi - lo), y0 = bottom + lo * unit;
-    var y = function (v) { return y0 - v * unit; };
+    var scale = countScale(upMax, dnMax, top, bottom), unit = scale.unit, y0 = scale.y0;
     var bw = Math.min(20, bandWidth(W) * 0.46), s = hoverBands(W, top - 6, bottom);
-    s += yTicks(W, y, lo, hi, step, function (t) { return String(Math.abs(t)); });
+    s += yTicks(W, scale.y, scale.lo, scale.hi, scale.step, function (t) { return String(Math.abs(t)); });
     function stack(cx, certain, gap, dir, cls, idx) {
       var out = '', x = cx - bw / 2, base = y0 + dir, end = base + dir * certain * unit;
       var style = 'transform-origin:' + cx + 'px ' + y0 + 'px;animation-delay:' + (idx * 45) + 'ms';
@@ -1320,6 +1346,41 @@ footer .linkbtn:hover { color: var(--ink); }
       (anyUnknown ? '<span><i class="sw" style="background:var(--hair)"></i>Unknown</span>' : '');
   }
 
+  // Drawn instead of the stock chart when no run knows any product's stock.
+  function drawListing(shouldAnim) {
+    var svg = $('chart-listing'), W = plotWidth(svg), H = 160, top = PAD.t, bottom = H - PAD.b;
+    var upMax = 0, dnMax = 0, fresh = 0, again = 0;
+    LISTING.forEach(function (c) {
+      upMax = Math.max(upMax, c.fresh + c.again);
+      dnMax = Math.max(dnMax, c.gone);
+      fresh += c.fresh;
+      again += c.again;
+    });
+    // Products that appeared go up from zero, products no longer seen go down.
+    var scale = countScale(upMax, dnMax, top, bottom), y0 = scale.y0;
+    var bw = Math.min(20, bandWidth(W) * 0.46), s = hoverBands(W, top - 6, bottom);
+    s += yTicks(W, scale.y, scale.lo, scale.hi, scale.step, function (t) { return String(Math.abs(t)); });
+    LISTING.forEach(function (c, i) {
+      var cx = bandX(i, W), x = cx - bw / 2, base = y0 - 1;
+      var attrs = '" data-i="' + i + '" style="transform-origin:' + cx + 'px ' + y0 + 'px;animation-delay:' + (i * 45) + 'ms" d="';
+      if (c.fresh) {
+        var end = Math.min(base - 2, scale.y(c.fresh));
+        s += '<path class="bar b-in' + attrs + barPath(x, base, end, bw, c.again ? 0 : 4) + '"/>';
+        base = end - 2;
+      }
+      if (c.again) s += '<path class="bar b-out' + attrs + barPath(x, base, Math.min(base - 2, scale.y(c.fresh + c.again)), bw, 4) + '"/>';
+      if (c.gone) s += '<path class="bar b-gone' + attrs + barPath(x + 0.75, y0 + 1.75, Math.max(y0 + 4, scale.y(-c.gone) - 0.75), bw - 1.5, 4) + '"/>';
+    });
+    s += runAxis(W, H - 6);
+    setPlot(svg, W, H, s, shouldAnim);
+    $('listing-title').textContent = !rows.some(function (r) { return r.comparable; })
+      ? 'No products to match between runs'
+      : (fresh || 'No') + ' new ' + plural(fresh, 'product', 'products') + ' since ' + runLabels[0];
+    $('listing-key').innerHTML = '<span><i class="sw" style="background:var(--ink-2)"></i>New</span>' +
+      (again ? '<span><i class="sw" style="background:var(--line)"></i>Seen again</span>' : '') +
+      '<span><i class="sw hollow"></i>Not seen</span>';
+  }
+
   function overviewTip(kind, i) {
     var r = runs[i];
     var lines = ['<b>' + esc(runLabels[i]) + '</b>' + (r.status === 'degraded' ? ' <span class="tip-sub">&middot; only ' + readablePct(r) + '% of prices read</span>' : '')];
@@ -1339,6 +1400,13 @@ footer .linkbtn:hover { color: var(--ink); }
         lines.push(c.down + ' dropped, ' + c.up + ' rose since the previous run');
         if (c.down_gap + c.up_gap) lines.push('<span class="tip-sub">' + (c.down_gap + c.up_gap) + ' more changed across a run that couldn\'t read them</span>');
       }
+    } else if (kind === 'listing') {
+      var m = LISTING[i];
+      if (!i) lines.push('First run, nothing to compare');
+      else {
+        lines.push(m.fresh + ' new' + (m.again ? ', ' + m.again + ' seen again' : '') + ', ' + m.gone + ' not seen');
+        lines.push('<span class="tip-sub">Compared with the previous run</span>');
+      }
     } else {
       var st = STOCK[i];
       lines.push(st.inStock + ' in stock, ' + st.soldOut + ' sold out' + (st.unknown ? ', ' + st.unknown + ' unknown' : ''));
@@ -1351,7 +1419,9 @@ footer .linkbtn:hover { color: var(--ink); }
     if (!multi) return;
     drawIndex(shouldAnim);
     drawChanges(shouldAnim);
-    drawStock(shouldAnim);
+    $('stock').hidden = !STOCK_KNOWN;
+    $('listing').hidden = STOCK_KNOWN;
+    (STOCK_KNOWN ? drawStock : drawListing)(shouldAnim);
   }
 
   /* ---------- prices by category ---------- */
@@ -1631,7 +1701,7 @@ footer .linkbtn:hover { color: var(--ink); }
     else hideTip();
   });
   $('grid').addEventListener('mouseleave', hideTip);
-  [['chart-index', 'index'], ['chart-changes', 'changes'], ['chart-stock', 'stock']].forEach(function (pair) {
+  [['chart-index', 'index'], ['chart-changes', 'changes'], ['chart-stock', 'stock'], ['chart-listing', 'listing']].forEach(function (pair) {
     var svg = $(pair[0]);
     svg.addEventListener('mousemove', function (e) {
       var i = runAt(svg, e);
