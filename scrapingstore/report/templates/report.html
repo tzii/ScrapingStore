@@ -990,8 +990,8 @@ footer .linkbtn:hover { color: var(--ink); }
   function rowHtml(row) {
     var note = '';
     if (multi && row.comparable && row.first === L) note = 'new';
-    else if (multi && row.last != null && row.last < L) note = 'last shown ' + dateShort(runs[row.last].started_at);  // a run left out may have seen it later
-    else if (row.last == null) note = row.lastSeen ? 'last seen ' + dateShort(row.lastSeen) : 'not in these runs';
+    else if (multi && row.last != null && row.last < L) note = 'seen ' + dateShort(runs[row.last].started_at);  // not "last seen": a run left out may have seen it later
+    else if (row.last == null) note = row.lastSeen ? 'seen ' + dateShort(row.lastSeen) : 'not in these runs';
     var name = isHttp(row.url)
       ? '<a href="' + esc(row.url) + '" target="_blank" rel="noopener noreferrer">' + esc(row.name) + '</a>'
       : '<span>' + esc(row.name) + '</span>';
