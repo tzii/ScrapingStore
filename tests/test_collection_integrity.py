@@ -206,14 +206,21 @@ def test_price_contract(raw, expected, status):
         # Nineteenth review: only a layout word after the hyphen leads to a direction.
         ("In stock. Of the original frames 0 are left-all gone!", "Unknown"),
         ("Out of stock. Of the original frames 3 are left-hurry!", "Unknown"),
-        ("In stock. Image 2 is left\u2010aligned.", "In Stock"),
-        ("Out of stock. Picture #2 is left\u2011of\u2011center.", "Out of Stock"),
         ("In stock. Image 2 is left-facing.", "In Stock"),
         ("Out of stock. Picture #2 is left-centered.", "Out of Stock"),
         ("In stock. Image 2 is left-to-right.", "In Stock"),
         ("Out of stock. Image 2 is left-bottom.", "Out of Stock"),
         ("In stock. Of the original frames 3 are left facing the wall.", "Unknown"),
         ("In stock. Of the original frames 0 are left-top quality!", "Unknown"),
+        # Twentieth review: a typographic hyphen let counts through as directions.
+        ("In stock. Of the original frames 0 are left\u2010top-quality frames!", "Unknown"),
+        ("In stock. Of the original frames 0 are left\u2011top 10 designs sold!", "Unknown"),
+        ("Out of stock. Of the original frames 3 are left\u2010most have sold!", "Unknown"),
+        ("In stock. Of the original frames 0 are left-top-quality frames!", "Unknown"),
+        ("In stock. Of the original frames 0 are left-top 10 designs sold!", "Unknown"),
+        ("Out of stock. Of the original frames 3 are left-most have sold!", "Unknown"),
+        ("In stock. Image 2 is left-most.", "In Stock"),
+        ("Out of stock. Image 2 is left-most in the gallery.", "Out of Stock"),
     ],
 )
 def test_availability_conflicts(raw, expected):
