@@ -19,10 +19,16 @@ def _price(product: Product) -> Dict[str, Any]:
 
 def _changes(old: Product, new: Product) -> Dict[str, Any]:
     changes: Dict[str, Any] = {}
-    for field in ("name", "availability", "category"):
+    for field in ("name", "availability"):
         before, after = getattr(old, field), getattr(new, field)
         if before != after:
             changes[field] = {"old": before, "new": after}
+    if old.categories is not None and new.categories is not None:
+        # Every tag counts, in any order; rows saved before 3.1 only have the first tag.
+        if set(old.categories) != set(new.categories):
+            changes["categories"] = {"old": old.categories, "new": new.categories}
+    elif old.category != new.category:
+        changes["category"] = {"old": old.category, "new": new.category}
     before_price, after_price = _price(old), _price(new)
     if (
         before_price["value"] != after_price["value"]
@@ -146,6 +152,12 @@ def format_diff_summary(diff: Dict[str, Any], *, max_rows: int = 15) -> str:
             parts.append(f"stock {a['old']} -> {a['new']}")
         if "name" in ch:
             parts.append(f"renamed from {ch['name']['old']!r}")
+        if "categories" in ch:
+            c = ch["categories"]
+            parts.append(f"categories {', '.join(c['old'])} -> {', '.join(c['new'])}")
+        if "category" in ch:
+            c = ch["category"]
+            parts.append(f"category {c['old'] or '—'} -> {c['new'] or '—'}")
         lines.append(f"  - {entry.get('name') or entry['source_key']}: " + "; ".join(parts))
     if len(diff["changes"]) > max_rows:
         lines.append(f"  ... and {len(diff['changes']) - max_rows} more changes")

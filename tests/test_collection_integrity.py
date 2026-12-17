@@ -59,13 +59,200 @@ def test_price_contract(raw, expected, status):
     "raw, expected",
     [
         ("Not in stock", "Out of Stock"),
-        ("Currently unavailable. Add to basket", "Unknown"),
+        # Purchase buttons are not stock evidence, so they neither confirm nor contradict.
+        ("Currently unavailable. Add to basket", "Out of Stock"),
+        ("Add to Basket", "Unknown"),
+        ("Add to cart", "Unknown"),
         ("In stock and out of stock", "Unknown"),
         ("In Stock", "In Stock"),
+        ("Only 3 left in stock", "In Stock"),
+        # Negated, future and notification phrases are not "in stock" (fifth review).
+        ("No longer in stock", "Out of Stock"),
+        ("Not currently in stock", "Out of Stock"),
+        ("Isn't in stock", "Out of Stock"),
+        ("Notify me when back in stock", "Unknown"),
+        ("In stock soon", "Unknown"),
+        ("Will be in stock on 3 March", "Unknown"),
+        ("Out of stock. Notify me when back in stock", "Out of Stock"),
+        ("In Stock. Notify me when back in stock", "Unknown"),
+        # Sixth review: future and doubly negated statements.
+        ("In stock tomorrow", "Unknown"),
+        ("Preorder - back in stock next week", "Unknown"),
+        ("No longer out of stock", "Unknown"),
+        ("Not sold out", "Unknown"),
+        ("Back in stock!", "In Stock"),
+        # Seventh review: only plain statements of stock now count; any other sentence about
+        # stock makes the text Unknown, whichever way it leans.
+        ("Back in stock Monday", "Unknown"),
+        ("Notify me if out of stock", "Unknown"),
+        ("May be in stock", "Unknown"),
+        ("Likely in stock", "Unknown"),
+        ("Usually out of stock", "Unknown"),
+        ("PreOrder", "Unknown"),
+        ("In stock (22 available)", "In Stock"),
+        ("Availability: In stock", "In Stock"),
+        ("Item is currently out of stock", "Out of Stock"),
+        ("https://schema.org/InStock", "In Stock"),
+        ("OutOfStock", "Out of Stock"),
+        ("In stock Add to basket", "In Stock"),
+        # Eighth review: a count of zero, or a question, states no stock; a plain negative
+        # may have a subject.
+        ("0 in stock", "Unknown"),
+        ("In stock (0 available)", "Unknown"),
+        ("Only 0 left", "Unknown"),
+        ("Out of stock?", "Unknown"),
+        ("Is it in stock?", "Unknown"),
+        ("Only 3 left", "In Stock"),
+        ("This product is not in stock.", "Out of Stock"),
+        ("It's not in stock", "Out of Stock"),
+        ("This item isn't in stock", "Out of Stock"),
+        # Ninth review: a signed or fractional count, or a count in words, is no count of
+        # stock; fullwidth and other script digits and punctuation read as their ASCII form.
+        ("-1 in stock", "Unknown"),
+        ("\u22121 in stock", "Unknown"),
+        ("+3 in stock", "Unknown"),
+        ("Only -2 left", "Unknown"),
+        ("0.5 in stock", "Unknown"),
+        ("Only 2.5 left", "Unknown"),
+        ("In stock. Only zero left", "Unknown"),
+        ("In stock. None left", "Unknown"),
+        ("\uff13 in stock", "In Stock"),
+        ("Only \uff13 left", "In Stock"),
+        ("\u0663 in stock", "In Stock"),
+        ("\uff10 in stock", "Unknown"),
+        ("Out of stock\uff1f", "Unknown"),
+        ("Out of stock\u061f", "Unknown"),
+        ("\uff29\uff4e \uff53\uff54\uff4f\uff43\uff4b", "In Stock"),
+        ("In stock. Ships in 1.5 days", "In Stock"),
+        # Tenth review: a decimal with no leading digit, the Greek question mark (NFKC makes
+        # it ";"), and "left" or "remaining" with no quantity.
+        (".5 in stock", "Unknown"),
+        ("-.5 in stock", "Unknown"),
+        ("Only .5 left", "Unknown"),
+        ("Out of stock\u037e", "Unknown"),
+        ("\u00bfOut of stock", "Unknown"),
+        ("Out of stock\u2e2e", "Unknown"),
+        ("In stock. See image on the left.", "In Stock"),
+        ("In stock. 2 days remaining to order.", "In Stock"),
+        ("In stock. No more left", "Unknown"),
+        ("In stock. 2 units remaining", "Unknown"),
+        ("In stock - Only 3 left", "Unknown"),
+        # Eleventh review: the full stop after a price ended no sentence, and "more" with a
+        # unit, or another kind of item, hid a count of what is left.
+        ("Price $9.99. In stock.", "In Stock"),
+        ("Was $9.99. Out of stock.", "Out of Stock"),
+        ("Price: $1,299.99. In stock", "In Stock"),
+        ("In stock. No more units left.", "Unknown"),
+        ("In stock. 0 products remaining.", "Unknown"),
+        ("In stock. Only 2 more days remaining to order.", "In Stock"),
+        # Twelfth review: a numbered direction, a short unit of time, and a count written
+        # with two points.
+        ("In stock. See image 2 on the left.", "In Stock"),
+        ("Out of stock. See photo 1 on the left.", "Out of Stock"),
+        ("In stock. Photo 3 to the left.", "In Stock"),
+        ("In stock. Only 2 of these left.", "Unknown"),
+        ("In stock. 0 pieces left.", "Unknown"),
+        ("In stock. 5 h remaining.", "In Stock"),
+        ("In stock. 2 yrs remaining.", "In Stock"),
+        ("In stock. 3 mos remaining.", "In Stock"),
+        ("0..5 in stock", "Unknown"),
+        ("Only 0..5 in stock", "Unknown"),
+        ("Only 1,,5 left", "Unknown"),
+        ("Price $9.99.. In stock.", "In Stock"),
+        # Thirteenth review: "top" names the product in "tank top", so the count stands.
+        ("Out of stock. Only 1 tank top left.", "Unknown"),
+        ("In stock. No tank top left.", "Unknown"),
+        ("Out of stock. Only one red top left.", "Unknown"),
+        ("In stock. 2 bikini bottom left.", "Unknown"),
+        ("In stock. Image 2 at the top left.", "In Stock"),
+        ("Out of stock. Picture 2 at top left.", "Out of Stock"),
+        ("Out of stock. Only 1 on sale left.", "Unknown"),
+        # Fourteenth review: a number that labels an image is no count.
+        ("In stock. Image 2 is top left.", "In Stock"),
+        ("Out of stock. Picture 2 is bottom left.", "Out of Stock"),
+        ("In stock. See photo 3 upper left for details.", "In Stock"),
+        ("In stock. See image #2 top left.", "In Stock"),
+        ("Out of stock. Photos 1 and 2, top left.", "Out of Stock"),
+        ("In stock. Only 2 photos left.", "Unknown"),
+        ("Out of stock. One top left.", "Unknown"),
+        # Fifteenth review: an image word before a real count hid it; "#" with spaces, and
+        # "Fig." with its full stop, labelled no image.
+        ("In stock. Black frame 0 units left.", "Unknown"),
+        ("Out of stock. Oak frame 3 units remaining.", "Unknown"),
+        ("In stock. Photo frames none left.", "Unknown"),
+        ("In stock. Photo 3 left.", "Unknown"),
+        ("In stock. Image#2 is top left.", "In Stock"),
+        ("Out of stock. Picture # 2 is bottom left.", "Out of Stock"),
+        ("In stock. See Fig. 3 upper left for details.", "In Stock"),
+        ("In stock. Image two is on the far left.", "In Stock"),
+        ("Out of stock. See figures 1 to the left.", "Out of Stock"),
+        # Sixteenth review: "is" alone leads to a direction.
+        ("In stock. Image 2 is left of center.", "In Stock"),
+        ("Out of stock. Picture #2 is left of the title.", "Out of Stock"),
+        ("In stock. Image#2 is left of center.", "In Stock"),
+        ("Out of stock. Photos 3 are left of the title.", "Out of Stock"),
+        # Seventeenth review: "is" or "are" alone made a count of frames a direction.
+        ("In stock. Of the original frames 0 are left.", "Unknown"),
+        ("Out of stock. Of the ten picture frames three are left for sale.", "Unknown"),
+        ("Out of stock. Of the original frames one is left.", "Unknown"),
+        ("In stock. Image 2 is on the left.", "In Stock"),
+        # Eighteenth review: a hyphen or a layout word after "is left" leads to a direction.
+        ("In stock. Image 2 is left-aligned.", "In Stock"),
+        ("Out of stock. Picture #2 is left-of-center.", "Out of Stock"),
+        ("In stock. Photos 3 are left aligned.", "In Stock"),
+        ("Out of stock. Image 2 is left hand side.", "Out of Stock"),
+        ("Out of stock. Of the original frames 3 are left-over.", "Unknown"),
+        ("Out of stock. Of the original frames 3 are left over.", "Unknown"),
+        # Nineteenth review: only a layout word after the hyphen leads to a direction.
+        ("In stock. Of the original frames 0 are left-all gone!", "Unknown"),
+        ("Out of stock. Of the original frames 3 are left-hurry!", "Unknown"),
+        ("In stock. Image 2 is left-facing.", "In Stock"),
+        ("Out of stock. Picture #2 is left-centered.", "Out of Stock"),
+        ("In stock. Image 2 is left-to-right.", "In Stock"),
+        ("In stock. Image 2 is left-to\u2010right.", "In Stock"),
+        ("Out of stock. Image 2 is left-bottom.", "Out of Stock"),
+        ("In stock. Of the original frames 3 are left facing the wall.", "Unknown"),
+        ("In stock. Of the original frames 0 are left-top quality!", "Unknown"),
+        # Twentieth review: a typographic hyphen let counts through as directions.
+        ("In stock. Of the original frames 0 are left\u2010top-quality frames!", "Unknown"),
+        ("In stock. Of the original frames 0 are left\u2011top 10 designs sold!", "Unknown"),
+        ("Out of stock. Of the original frames 3 are left\u2010most have sold!", "Unknown"),
+        ("In stock. Of the original frames 0 are left-top-quality frames!", "Unknown"),
+        ("In stock. Of the original frames 0 are left-top 10 designs sold!", "Unknown"),
+        ("Out of stock. Of the original frames 3 are left-most have sold!", "Unknown"),
+        ("In stock. Image 2 is left-most.", "In Stock"),
+        ("Out of stock. Image 2 is left-most in the gallery.", "Out of Stock"),
     ],
 )
 def test_availability_conflicts(raw, expected):
     assert availability_signal(raw)[0] == expected
+
+
+def test_a_long_run_of_digits_is_read_in_linear_time():
+    """Eleventh review: 16,000 digits before " in stock" took 2.6 s (0.01 s before)."""
+    import time
+
+    for text in (
+        "1" * 64_000 + " in stock",
+        "In stock. " + "9" * 64_000 + ".",
+        "In stock. " + "1." * 32_000 + ".",
+        "In stock. " + "." * 64_000,
+        "- " * 32_000 + "in stock",
+        "In stock. " + "1 " * 64_000,
+        "In stock. " + "image 2 " * 16_000,
+        # Sixteenth review: a long gap after an image word took 1 s for 8,000 spaces.
+        "In stock. Image" + " " * 64_000 + "2 on the right.",
+        "In stock. Image" + " " * 64_000 + "2 units left.",
+        "In stock. Image #" + " " * 64_000 + "x",
+        "In stock. " + "image " * 16_000,
+        "In stock. Image 2 is" + " " * 64_000 + "left of center.",
+        "In stock. Image 2 are" + " " * 64_000 + "left.",
+        "In stock. Image 2 is left" + " " * 64_000 + "of center.",
+        "In stock. Image 2 is" + " " * 64_000 + "left-aligned.",
+    ):
+        start = time.perf_counter()
+        availability_signal(text)
+        assert time.perf_counter() - start < 1.0
 
 
 def test_dedicated_signals_ignore_description_and_previous_price():
@@ -128,6 +315,23 @@ def test_weak_identity_collisions_preserved_and_strong_conflicts_reported():
     warnings = []
     assert len(clean_products(strong, warnings)) == 1
     assert "Conflicting observations" in warnings[0]
+
+
+def test_a_duplicate_card_with_other_categories_is_a_conflict():
+    """Fifth review: a repeated card whose second tag differed was dropped silently."""
+    tagged = [
+        Product(name="Same", source_id="1", categories=tags, source_url="https://source.test")
+        for tags in (["Action", "Fantasy"], ["Action", "Something else"])
+    ]
+    warnings: list[str] = []
+    assert len(clean_products(tagged, warnings)) == 1
+    assert "Conflicting observations" in warnings[0]
+    reordered = [
+        Product(name="Same", source_id="1", categories=tags, source_url="https://source.test")
+        for tags in (["Action", "Fantasy"], ["Fantasy", "Action"])
+    ]
+    warnings = []
+    assert len(clean_products(reordered, warnings)) == 1 and warnings == []
 
 
 def test_null_and_free_prices_round_trip_and_statistics(db_manager, tmp_path):

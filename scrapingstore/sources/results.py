@@ -56,6 +56,55 @@ class PageResult:
 
 
 @dataclass
+class DetailPageResult:
+    """One product detail page fetched to read stock the listing does not show."""
+
+    source_key: str
+    url: str
+    status: str = "failed"
+    http_status: Optional[int] = None
+    attempts: int = 0
+    elapsed_ms: Optional[float] = None
+    bytes_received: Optional[int] = None
+    availability: Optional[str] = None
+    errors: List[str] = field(default_factory=list)
+    raw_html: Optional[bytes] = field(default=None, repr=False)
+    content_sha256: Optional[str] = None
+    # False when the run was saved with --no-archive-html: the page was read, not kept.
+    archived: bool = True
+    # Stock reason for a page that was not obtained, when it is not just the fetch errors.
+    failure_reason: Optional[str] = None
+
+    def set_raw_html(self, content: bytes) -> None:
+        self.raw_html = content
+        self.bytes_received = len(content)
+        self.content_sha256 = hashlib.sha256(content).hexdigest()
+
+    @property
+    def raw_blob_sha256(self) -> Optional[str]:
+        """The archive reference: set only when the page's HTML is kept in the ledger."""
+        return self.content_sha256 if self.archived else None
+
+    def manifest(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "source_key": self.source_key,
+            "url": self.url,
+            "status": self.status,
+            "http_status": self.http_status,
+            "attempts": self.attempts,
+            "elapsed_ms": round(self.elapsed_ms, 2) if self.elapsed_ms is not None else None,
+            "bytes_received": self.bytes_received,
+            "availability": self.availability,
+            "content_sha256": self.content_sha256,
+            "raw_blob_sha256": self.raw_blob_sha256,
+            "errors": self.errors,
+        }
+        if self.failure_reason:
+            payload["failure_reason"] = self.failure_reason
+        return payload
+
+
+@dataclass
 class ScrapeRunResult:
     source_url: str
     requested_pages: Optional[int]
@@ -71,6 +120,7 @@ class ScrapeRunResult:
     configuration: Dict[str, Any] = field(default_factory=dict)
     quality_gate: Optional[Dict[str, Any]] = None
     degraded_reasons: List[str] = field(default_factory=list)
+    detail_pages: List[DetailPageResult] = field(default_factory=list)
 
     @property
     def short_id(self) -> str:
@@ -93,6 +143,10 @@ class ScrapeRunResult:
     @property
     def raw_pages(self) -> Dict[int, bytes]:
         return {page.number: page.raw_html for page in self.pages if page.raw_html is not None}
+
+    @property
+    def raw_detail_pages(self) -> List[bytes]:
+        return [d.raw_html for d in self.detail_pages if d.raw_html is not None and d.archived]
 
     @property
     def status(self) -> str:
@@ -175,9 +229,25 @@ class ScrapeRunResult:
             "configuration": self.configuration,
             "pages": [p.manifest() for p in sorted(self.pages, key=lambda p: p.number)],
         }
+        if self.detail_pages:
+            payload["detail_pages"] = {
+                "purpose": "stock read from each product's detail page",
+                "requested": len(self.detail_pages),
+                "succeeded": sum(d.status == "success" for d in self.detail_pages),
+                "failed": sum(d.status == "failed" for d in self.detail_pages),
+                "skipped": sum(d.status == "skipped" for d in self.detail_pages),
+                "pages": [d.manifest() for d in self.detail_pages],
+            }
         if self.quality_gate is not None:
             payload["quality_gate"] = self.quality_gate
         return payload
+
+
+def _category_set(product: Product) -> frozenset[str]:
+    """The product's category tags, order ignored; the single category when no list is set."""
+    if product.categories is not None:
+        return frozenset(product.categories)
+    return frozenset([product.category]) if product.category else frozenset()
 
 
 def clean_products(products: List[Product], warnings: Optional[List[str]] = None) -> List[Product]:
@@ -191,7 +261,9 @@ def clean_products(products: List[Product], warnings: Optional[List[str]] = None
         previous = seen.get(product.source_key)
         if previous is not None:
             fields = ("name", "price", "currency", "availability", "product_url")
-            if any(getattr(previous, key) != getattr(product, key) for key in fields):
+            if any(getattr(previous, key) != getattr(product, key) for key in fields) or (
+                _category_set(previous) != _category_set(product)
+            ):
                 message = (
                     f"Conflicting observations for identity {product.source_key}; kept the first"
                 )

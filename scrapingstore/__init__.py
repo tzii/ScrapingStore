@@ -7,6 +7,6 @@ try:
 except PackageNotFoundError:
     __version__ = "3.0.0"
 
-PARSER_VERSION = "3.0"
+PARSER_VERSION = "3.1"
 
 __all__ = ["__version__", "PARSER_VERSION"]
