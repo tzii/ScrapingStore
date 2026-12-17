@@ -314,11 +314,73 @@ def test_stock_nobody_observed_is_reported_as_unknown(report_page, tmp_path):
     expect(page.locator("#lede")).to_have_text("3 products, stock unknown.")
     page.goto(render(tmp_path, _history_snapshot([unknown, unknown]), "two.html"))
     expect(page.locator("#facts")).to_contain_text("3 products seen, stock unknown.")
+    expect(page.locator("#stock")).to_be_hidden()
+    expect(page.locator("#listing-title")).to_have_text("No new products since 8 Dec")
+    known = [item(str(i), 10 + i) for i in range(3)]
+    page.goto(render(tmp_path, _history_snapshot([known, unknown]), "lost.html"))
+    expect(page.locator("#listing")).to_be_hidden()
     expect(page.locator("#stock-title")).to_have_text("Stock unknown on 9 Dec")
     some = [item("0", 10), item("1", 11, "Out of Stock"), item("2", 12, "Unknown")]
     page.goto(render(tmp_path, _history_snapshot([some, some]), "some.html"))
     expect(page.locator("#facts")).to_contain_text("3 products seen, 1 in stock (1 unknown).")
     expect(page.locator("#stock-title")).to_have_text("1 of 3 in stock on 9 Dec (1 unknown)")
+
+
+def test_a_source_without_stock_shows_which_products_appeared(report_page, tmp_path):
+    """A feed that never states stock (itch.io) drew a chart of unknown stock in every run."""
+
+    def listed(*keys):
+        return [item(key, 10, "Unknown") for key in keys]
+
+    runs = [listed("A", "B", "C"), listed("A", "B", "D"), listed("A", "C", "E")]
+    page = report_page
+    page.goto(render(tmp_path, _history_snapshot(runs)))
+    expect(page.locator("#stock")).to_be_hidden()
+    expect(page.locator("#listing")).to_be_visible()
+    expect(page.locator("#listing-title")).to_have_text("2 new products since 8 Dec")
+    expect(page.locator("#listing-key")).to_have_text("NewSeen againNot seen")
+    bars = page.locator("#chart-listing path.bar")
+    drawn = bars.evaluate_all("els => els.map(e => [e.dataset.i, e.classList[1]])")
+    assert drawn == [["1", "b-in"], ["1", "b-gone"], ["2", "b-in"], ["2", "b-out"], ["2", "b-gone"]]
+    # "Appeared" bars end above the zero line, "not seen" bars below it, all inside the plot.
+    boxes = bars.evaluate_all(
+        "els => els.map(e => { const b = e.getBBox(); return [b.y, b.height]; })"
+    )
+    zero = float(page.locator("#chart-listing line.zero").get_attribute("y1"))
+    for (_, kind), (y, height) in zip(drawn, boxes, strict=True):
+        assert height > 1
+        assert (y > zero) if kind == "b-gone" else (y + height < zero)
+        assert y >= 0 and y + height <= 160
+
+    tip = page.locator("#tip")
+    hover_run(page, "chart-listing", 2)
+    expect(tip).to_contain_text("1 new, 1 seen again, 2 not seen")
+    expect(page.locator('#chart-changes rect.band.on[data-i="2"]')).to_have_count(1)
+    hover_run(page, "chart-listing", 1)
+    expect(tip).to_contain_text("1 new, 1 not seen")
+    hover_run(page, "chart-listing", 0)
+    expect(tip).to_contain_text("First run, nothing to compare")
+    # The headline counts the same products: C is back, so it is not new.
+    expect(page.locator("#lede")).to_have_text(
+        "On 10 Dec, 1 new product appeared and 2 weren't seen."
+    )
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_function("document.documentElement.scrollWidth <= 390")
+    assert page.evaluate("document.getElementById('chart-listing').viewBox.baseVal.width") <= 358
+
+
+def test_products_without_a_stable_id_are_not_counted_as_new(report_page, tmp_path):
+    def unnamed(name):
+        return Product(
+            name=name, price=5, availability="Unknown", source_url="https://example.test"
+        )
+
+    page = report_page
+    runs = [[unnamed("One")], [unnamed("Two")]]
+    page.goto(render(tmp_path, _history_snapshot(runs)))
+    expect(page.locator("#listing-title")).to_have_text("No products to match between runs")
+    expect(page.locator("#chart-listing path.bar")).to_have_count(0)
 
 
 def test_each_price_keeps_its_currency_and_same_currency_prices_are_compared(report_page, tmp_path):

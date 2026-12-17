@@ -34,6 +34,7 @@ The charts use the same rules:
 - **Typical price change** chains the geometric mean of same-product price ratios from each run to the previous run that had comparable prices. Only products with a stable ID and a single currency count. A degraded run is drawn as a hollow point.
 - **Price changes per run** draws drops below the line and rises above it. Changes whose run is unknown (▽/△) are hollow segments stacked on the end, so the solid part matches the summary counts.
 - **Stock per run** counts in stock, sold out and unknown among the products seen in each run. Products not seen are left out rather than counted as sold out.
+- **New and unseen products per run** takes the place of the stock chart when no run in the report knows any product's stock, as with itch.io. Each run is compared with the one before it. Above the line are products seen for the first time in the report and, lighter, products seen again after a run that missed them. Below it, hollow, are products the previous run saw and this one didn't. Only products with a stable ID count, so the latest run's new and unseen products match the summary.
 - **Prices by category** shows the latest run's euro prices. Prices far above the rest (beyond 1.5 × the interquartile range) are listed under the chart instead of stretching its scale.
 - **How long products stayed sold out** puts each sold-out stretch in a bin by its length in runs. A stretch that ended in a restock is filled; one still sold out at the last observation is hollow, because its length is only a lower bound.
 
