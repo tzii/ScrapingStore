@@ -169,18 +169,23 @@ _QUANTITY_LEFT = (
 # that leads to one ("on", "the", "top" ...), or "is left" and a layout word after a space
 # or a hyphen ("image 2 is left of center", "is left-aligned", "is left hand side"): "frame
 # 0 units left", "photo 3 left", "frames 0 are left", "3 are left over" and "0 are
-# left-all gone" stay counts. NFKC writes a non-breaking hyphen as U+2010. Spaces here
+# left-all gone" stay counts, and so does any text in doubt (a word not listed, a
+# typographic hyphen): unknown stock is safer than wrong stock. Spaces here
 # never cross a line, which ends a sentence. Each run of spaces before the number, right
 # after it and after "is" is read once and never given back (a lookahead and a
 # backreference make it atomic, as Python 3.10's re has no possessive quantifier): what
 # follows it is never a space, so no match is lost.
 _GAP = r"[^\S\n]"
-_LAYOUT_WORD = r"(?:of|aligned|justified|hand|handed|side|most)"
+# "3 are left-most have sold" is a count.
+_LAYOUT_WORD = (
+    r"(?:of|aligned|justified|hand|handed|side"
+    rf"|most(?!{_GAP}+(?:have|has|had|are|is|was|were|will|sold|gone)\b))"
+)
 # Layout only after a hyphen ("left-facing"): "3 are left facing the wall" is a count. "top"
-# and its like must end the phrase: "0 are left-top quality" is a count.
+# and its like must end the phrase: "0 are left-top quality" and "left-top-quality" are counts.
 _LAYOUT_COMPOUND = (
     r"(?:align|justify|center|centre|centered|centred|facing|leaning|pointing|oriented|sided"
-    rf"|tilted|slanted|bound|to[-\u2010]right|(?:top|bottom|front|rear)\b(?!{_GAP}+[a-z]))"
+    rf"|tilted|slanted|bound|to-right|(?:top|bottom|front|rear)(?!{_GAP}*[-\u2010\w]))"
 )
 
 
@@ -193,7 +198,7 @@ _IMAGE_DIRECTION = re.compile(
     rf"|illustration|diagram)s?\.?{_spaces('a')}(?:#{_spaces('b')})?(?:\d+|one|two|three"
     rf"|four|five|six|seven|eight|nine|ten){_GAP}{_spaces('c')}"
     rf"(?=(?:is|are){_GAP}{_spaces('d')}(?:(?:in|{_DIRECTION_WORD}|{_POSITION_WORD})\b"
-    rf"|left(?:[-\u2010]{_LAYOUT_COMPOUND}|(?:[-\u2010]|{_GAP}{_spaces('e')}){_LAYOUT_WORD})\b)"
+    rf"|left(?:-{_LAYOUT_COMPOUND}|(?:-|{_GAP}{_spaces('e')}){_LAYOUT_WORD})\b)"
     rf"|(?:in|{_DIRECTION_WORD}|{_POSITION_WORD})\b)"
     rf"(?:(?:is|are){_GAP}{_spaces('f')})?(?:(?:on|at|to|in){_GAP}+)?"
     rf"(?:(?:the|your|my|our|their|his|her|its){_GAP}+)?(?:{_POSITION_WORD}{_GAP}+)?left\b"
