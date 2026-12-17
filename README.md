@@ -8,11 +8,13 @@
 
 ScrapingStore saves each collection as a separate run in SQLite, together with the raw HTML of every page. A price it can't read is stored as unknown, never as zero. A product that isn't seen in a run is reported as not seen, never as sold out. When a run reads far fewer prices than usual, it is marked `degraded` and isn't published unless you ask for it. You can `diff` two runs, `blame` a product's fields, and `reparse` old runs with a newer parser.
 
-**[Live report](https://tzii.github.io/ScrapingStore/)**: itch.io top sellers, from [the real collections saved so far](#real-data-the-itchio-collection). 72 listings verified against archived RSS in the first production collection (17 December 2026): title, URL, price and currency. That shows the extraction is accurate, not that the prices itch.io publishes are right.
-
 **[Demo report](https://tzii.github.io/ScrapingStore/demo/)**: five weekly runs of a simulated store (`MockMarket`), built offline with `scrapingstore demo`.
 
-![The demo report: a sentence summarising the latest run, charts of typical price change, price changes and stock per run, then one row per product and one column per run](assets/report.png)
+**[Live report](https://tzii.github.io/ScrapingStore/)**: itch.io top sellers, from [the real collections saved so far](#real-data-the-itchio-collection). 72 listings verified against archived RSS in the first production collection (17 December 2026): title, URL, price and currency. That shows the extraction is accurate, not that the prices itch.io publishes are right.
+
+[![The demo report: a sentence summarising the latest run, charts of typical price change, price changes and stock per run, then one row per product and one column per run](assets/report.png)](https://tzii.github.io/ScrapingStore/demo/)
+
+*The demo report, with data from the simulated store. Click the picture to open it.*
 
 <details>
 <summary><strong>Each number in the summary filters the table</strong></summary>
