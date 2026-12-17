@@ -32,6 +32,7 @@ from scrapingstore.transport.rate_limit import (
     RequestPacer,
     RobotsPolicy,
     as_sent,
+    back_off,
     retry_after_seconds,
     retry_delay,
 )
@@ -139,14 +140,13 @@ class BrowserScraper(BaseScraper):
         origin = RobotsPolicy._origin(as_sent(url))
         if origin == RobotsPolicy._origin(as_sent(self.page_url(1))):
             return self.pacer
-        pacer = self._origin_pacers.get(origin)
-        if pacer is None:
-            pacer = RequestPacer(self.delay)
-            if self.robots is not None:
-                # Its robots.txt request is spaced with the rest; a robots.txt redirect that
-                # already went there made it a pacer, which these requests then share.
-                pacer = self.robots.adopt_pacer(url, pacer, deadline=self._deadline)
-            self._origin_pacers[origin] = pacer
+        pacer = self._origin_pacers.get(origin) or RequestPacer(self.delay)
+        if self.robots is not None:
+            # Its robots.txt request is spaced with the rest, within this run's deadline; a
+            # robots.txt redirect that already went there made it a pacer, which these
+            # requests then share.
+            pacer = self.robots.adopt_pacer(url, pacer, deadline=self._deadline)
+        self._origin_pacers[origin] = pacer
         return pacer
 
     @staticmethod
@@ -208,11 +208,11 @@ class BrowserScraper(BaseScraper):
         if response is None:
             pacer.cool_down(retry_delay(attempt, None))
             return
-        asked = retry_after_seconds(response.headers.get("retry-after"))
+        retry_after = response.headers.get("retry-after")
+        asked = retry_after_seconds(retry_after)
         if asked is not None:
             pacer.cool_down(asked)
-        elif response.status in TRANSIENT_STATUSES:
-            pacer.cool_down(retry_delay(attempt, None))
+        back_off(pacer, response.status, retry_after, attempt)
 
     def _release_page_slot(self, page: Page) -> None:
         if self._holding_slot.pop(page, None) is not None:
@@ -382,17 +382,18 @@ class BrowserScraper(BaseScraper):
             numbers = list(range(start, min(start + self.concurrency, limit + 1)))
             blocked = next(
                 (
-                    (n, reason)
+                    (n, *why)
                     for n in numbers
-                    if (reason := self.robots_block(self.page_url(n))) is not None
+                    if (why := self.listing_block(n, deadline)) is not None
                 ),
                 None,
             )
             if blocked is not None:
-                numbers = [n for n in numbers if n < blocked[0]]
-                run.errors.append(blocked[1])
+                first_blocked, stop_reason, error = blocked
+                numbers = [n for n in numbers if n < first_blocked]
+                run.errors.append(error)
                 if not numbers:
-                    return "robots_disallowed"
+                    return stop_reason
             completed: list[PageResult] = []
 
             async def collect(number: int, batch: list[PageResult] = completed) -> None:
@@ -437,7 +438,7 @@ class BrowserScraper(BaseScraper):
             if reason:
                 return reason
             if blocked is not None:
-                return "robots_disallowed"
+                return stop_reason
 
         return (
             "page_limit"

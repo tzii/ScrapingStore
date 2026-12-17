@@ -19,8 +19,10 @@ from scrapingstore.transport.collector import BaseScraper
 from scrapingstore.transport.rate_limit import (
     REDIRECT_STATUSES,
     TRANSIENT_STATUSES,
+    back_off,
     retry_after_seconds,
     retry_delay,
+    worth_retrying,
 )
 
 logger = get_logger(__name__)
@@ -32,8 +34,8 @@ class StaticScraper(BaseScraper):
     Every request (each page and each retry) waits on the run's pacer, so it starts at least
     `delay` seconds after the previous request started and after its response arrived. A
     429/5xx cooldown only ever adds to that, and it holds even when the page is not retried
-    (the last attempt), so the next page waits too. Redirects are not followed: the page is
-    recorded as failed with the target it pointed to.
+    (the last attempt, or a 5xx such as 507), so the next page waits too. Redirects are not
+    followed: the page is recorded as failed with the target it pointed to.
     """
 
     def __init__(self, base_url: Optional[str] = None, delay: float = 1.0, **kwargs):
@@ -69,10 +71,11 @@ class StaticScraper(BaseScraper):
             for number in range(first, limit + 1):
                 if not self.remaining(deadline):
                     return run.finish("deadline")
-                blocked = self.robots_block(self.page_url(number))
-                if blocked:
-                    run.errors.append(blocked)
-                    return run.finish("robots_disallowed")
+                blocked = self.listing_block(number, deadline)
+                if blocked is not None:
+                    stop_reason, error = blocked
+                    run.errors.append(error)
+                    return run.finish(stop_reason)
                 # Claim the page's first slot here, so a cancellation during the wait is not
                 # recorded as a request.
                 if not self.pacer.wait_sync(deadline):
@@ -119,21 +122,20 @@ class StaticScraper(BaseScraper):
                 return result
             retry_after = None
             started = time.perf_counter()
-            asked_for: Dict[str, Optional[str]] = {}
+            seen: Dict[str, Any] = {}  # the status and Retry-After, once the headers are in
 
-            def note_headers(
-                response: Any, asked_for: Dict[str, Optional[str]] = asked_for
-            ) -> None:
+            def note_headers(response: Any, seen: Dict[str, Any] = seen) -> None:
                 # A Retry-After holds back every later request to the site, whatever the
                 # status (a 3xx, a 507 or a 200 may carry one), retried or not, and even
                 # when the body that follows breaks off or arrives too slowly.
                 response_headers: Any = getattr(response, "headers", None)
-                asked_for["retry_after"] = (
+                seen["status"] = getattr(response, "status_code", None)
+                seen["retry_after"] = (
                     response_headers.get("Retry-After")
                     if hasattr(response_headers, "get")
                     else None
                 )
-                asked = retry_after_seconds(asked_for["retry_after"])
+                asked = retry_after_seconds(seen["retry_after"])
                 if asked is not None:
                     self.pacer.cool_down(asked)
 
@@ -152,11 +154,12 @@ class StaticScraper(BaseScraper):
                         allow_redirects=False,
                     )
                 finally:
+                    back_off(self.pacer, seen.get("status"), seen.get("retry_after"), attempt)
                     self.pacer.finished()
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
                 result.http_status = response.status_code
                 result.elapsed_ms = round(elapsed_ms, 2)
-                retry_after = asked_for.get("retry_after")
+                retry_after = seen.get("retry_after")
                 if 200 <= response.status_code < 300:
                     etag = (
                         response.headers.get("ETag")
@@ -187,6 +190,8 @@ class StaticScraper(BaseScraper):
             except (requests.Timeout, requests.ConnectionError) as exc:
                 result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 result.errors = [f"{type(exc).__name__}: {exc}"]
+                if not worth_retrying(seen.get("status")):
+                    return result
             except Exception as exc:
                 result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 result.errors = [f"{type(exc).__name__}: {exc}"]

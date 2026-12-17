@@ -426,14 +426,19 @@ def scrape(
     if chosen is not None and settings.respect_robots:
         robots = RobotsPolicy(settings.user_agent)
         first_page = chosen.page_url(target_url, 1)
-        robots.pace(first_page, pacer, deadline=run_deadline)
-        decision = robots.check(first_page)
+        decision = robots.check_paced(first_page, pacer, deadline=run_deadline)
         robots_record = {
             "checked": True,
             "url": decision.robots_url,
             "note": decision.note,
             "crawl_delay": decision.crawl_delay,
         }
+        if decision.out_of_time:
+            console.print(
+                f"[red]--run-timeout {run_timeout:g} passed before robots.txt could be read[/red] "
+                f"({decision.note}; {decision.robots_url}). Nothing was collected."
+            )
+            raise typer.Exit(code=1)
         if not decision.allowed:
             console.print(
                 f"[red]robots.txt forbids {first_page} for {settings.user_agent}[/red] "
@@ -446,7 +451,6 @@ def scrape(
                 f"using that instead of --delay {delay:g}."
             )
             delay = decision.crawl_delay
-            pacer.raise_delay(delay)  # also counted from the robots.txt request
     db = DatabaseManager()
     scraper = None
     run = ScrapeRunResult(target_url, max_pages, scraper_type.value)
@@ -907,8 +911,7 @@ def doctor(
         # after the robots.txt response (by the default --delay, or a longer Crawl-delay).
         pacer = RequestPacer(1.0)
         robots = RobotsPolicy(settings.user_agent)
-        robots.pace(settings.base_url, pacer)
-        decision = robots.check(settings.base_url)
+        decision = robots.check_paced(settings.base_url, pacer)
         checks.append(
             (
                 "robots.txt",
@@ -919,8 +922,6 @@ def doctor(
         if not decision.allowed:
             checks.append(("Page 1 Probe", "skipped: robots.txt forbids page 1", "WARN"))
         else:
-            if decision.crawl_delay is not None:
-                pacer.raise_delay(decision.crawl_delay)
             scraper = StaticScraper(
                 base_url=settings.base_url, delay=pacer.delay, robots=robots, pacer=pacer
             )

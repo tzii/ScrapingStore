@@ -13,17 +13,31 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
 import requests
 
 from scrapingstore.config import get_settings
 
+# Worth asking for again: a page that gets one of these is retried, after a backoff.
 TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
 # Redirects are never followed: the target would be fetched without its own robots.txt check
 # and outside the spacing. (304 Not Modified is not a redirect.)
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+
+
+def needs_backoff(status: object) -> bool:
+    """Whether a response means the server is struggling, so the next request to it waits for
+    the backoff (or the Retry-After it gave): a 429 or any 5xx, whether or not the page is
+    retried (TRANSIENT_STATUSES). A 507 is not retried, but still slows the run down."""
+    return isinstance(status, int) and (status == 429 or 500 <= status <= 599)
+
+
+def worth_retrying(status: object) -> bool:
+    """Whether to ask again for a page whose response broke off, given the status it had (None
+    if it had none yet): not after a 5xx that is not retried when it arrives whole."""
+    return status in TRANSIENT_STATUSES or not needs_backoff(status)
 
 
 def retry_after_seconds(header: Optional[str]) -> Optional[float]:
@@ -42,7 +56,7 @@ def retry_after_seconds(header: Optional[str]) -> Optional[float]:
             return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
         except (ValueError, TypeError, OverflowError):
             return None
-    return max(0.0, seconds) if seconds == seconds else None  # NaN is unreadable
+    return seconds if seconds >= 0 else None  # a negative number or NaN asks for nothing
 
 
 def retry_delay(attempt: int, header: Optional[str], *, backoff: Optional[float] = None) -> float:
@@ -54,11 +68,22 @@ def retry_delay(attempt: int, header: Optional[str], *, backoff: Optional[float]
     return float(min(30.0, base * 2 ** (attempt - 1)))
 
 
+def back_off(
+    pacer: "RequestPacer", status: object, retry_after: Optional[str], attempt: int
+) -> None:
+    """Hold the next request back after a 429 or any 5xx. Called when the request ends, however
+    it ends: the status counts even when the body then breaks off. A readable Retry-After
+    decides instead, and is applied as soon as the headers arrive."""
+    if needs_backoff(status) and retry_after_seconds(retry_after) is None:
+        pacer.cool_down(retry_delay(attempt, None))
+
+
 ROBOTS_MAX_BYTES = 500 * 1024  # RFC 9309 2.5: parse at least 500 KiB
 
 
 ROBOTS_MAX_REDIRECTS = 5  # RFC 9309 2.3.1.2: follow at least five consecutive redirects
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+_OUT_OF_TIME = "run deadline exceeded"
 
 
 RobotsFetch = Callable[..., Tuple[Any, ...]]
@@ -70,12 +95,14 @@ def _fetch_robots_txt(
     """One GET of robots.txt, redirects not followed: returns (HTTP status, body,
     Retry-After), or for a redirect (status, its Location, Retry-After), or (None, error,
     None) when unreachable. A fetch function given to RobotsPolicy may return just the
-    first two."""
+    first two. A 429 or 5xx is returned as such even when its body breaks off: the status
+    alone says not to crawl, and to back off."""
     from scrapingstore.transport.bounded import get_within
 
-    seen: Dict[str, Optional[str]] = {}
+    seen: Dict[str, Any] = {}
 
     def note_headers(response: Any) -> None:
+        seen["status"] = response.status_code
         seen["retry_after"] = response.headers.get("Retry-After")
 
     try:
@@ -92,7 +119,8 @@ def _fetch_robots_txt(
                 allow_redirects=False,
             )
     except requests.RequestException as exc:
-        return None, f"{type(exc).__name__}: {exc}", seen.get("retry_after")
+        status = seen.get("status") if needs_backoff(seen.get("status")) else None
+        return status, f"{type(exc).__name__}: {exc}", seen.get("retry_after")
     retry_after = seen.get("retry_after")
     if response.status_code in REDIRECT_STATUSES:
         return response.status_code, response.headers.get("Location") or "", retry_after
@@ -261,6 +289,17 @@ class RobotsDecision:
     crawl_delay: Optional[float]
     note: str
     robots_url: str
+    # Not the site's answer: the run's time limit passed before robots.txt was read.
+    out_of_time: bool = False
+
+
+class _Answer(NamedTuple):
+    """What an origin's robots.txt said: its rules (None: do not crawl) and where it was read."""
+
+    rules: Optional[RobotsRules]
+    note: str
+    robots_url: str
+    out_of_time: bool = False
 
 
 class RobotsPolicy:
@@ -285,7 +324,7 @@ class RobotsPolicy:
         self.user_agent = user_agent or get_settings().user_agent
         self.timeout = timeout
         self._fetch = fetch
-        self._origins: Dict[str, Tuple[Optional[RobotsRules], str, str]] = {}
+        self._origins: Dict[str, _Answer] = {}
         # The browser checks subresources from worker threads: one fetch per origin, each
         # under its own lock (self._lock only guards the dictionaries, never any I/O).
         self._lock = threading.Lock()
@@ -318,6 +357,21 @@ class RobotsPolicy:
         (a time.monotonic() value), which also bounds its timeout."""
         self._pacers[self._origin(as_sent(url))] = (pacer, deadline)
 
+    def check_paced(
+        self, url: str, pacer: "RequestPacer", *, deadline: Optional[float] = None
+    ) -> RobotsDecision:
+        """check() as one of a run's requests: robots.txt is fetched with the run's spacing
+        and deadline (pace()), and a Crawl-delay becomes `pacer`'s delay if it is longer. The
+        deadline holds for this check only, so it never limits a later run."""
+        self.pace(url, pacer, deadline=deadline)
+        try:
+            decision = self.check(url)
+        finally:
+            self.pace(url, pacer)
+        if decision.crawl_delay is not None:
+            pacer.raise_delay(decision.crawl_delay)  # also counted from the robots.txt request
+        return decision
+
     def adopt_pacer(
         self, url: str, pacer: "RequestPacer", *, deadline: Optional[float] = None
     ) -> "RequestPacer":
@@ -335,7 +389,7 @@ class RobotsPolicy:
         """Whether url's origin's robots.txt is already fetched, so check() makes no request."""
         return self._origin(as_sent(url)) in self._origins
 
-    def _rules_for(self, url: str) -> Tuple[Optional[RobotsRules], str, str]:
+    def _rules_for(self, url: str) -> _Answer:
         origin = self._origin(url)
         cached = self._origins.get(origin)
         if cached is not None:
@@ -348,18 +402,20 @@ class RobotsPolicy:
     def _hop_pacer(
         self, url: str, first: Optional[Tuple["RequestPacer", Optional[float]]]
     ) -> Tuple[Optional["RequestPacer"], Optional[float]]:
-        """The pacer and deadline for one robots.txt request: its own origin's, as the
-        request is sent (a host written as "%3127.0.0.1" is sent to 127.0.0.1). An origin the
-        run has not met yet gets a pacer of its own (with the first one's delay and deadline),
-        which the run's later requests to it share (adopt_pacer())."""
+        """The pacer and deadline for one robots.txt request. The pacer is its own origin's, as
+        the request is sent (a host written as "%3127.0.0.1" is sent to 127.0.0.1). An origin
+        the run has not met yet gets a pacer of its own (with the first one's delay), which the
+        run's later requests to it share (adopt_pacer()). The deadline is that of the origin
+        being checked: one kept for another origin may be an earlier run's."""
         origin = self._origin(as_sent(url))
+        deadline = first[1] if first is not None else None
         with self._lock:
             entry = self._pacers.get(origin)
             if entry is None and first is not None:
-                entry = self._pacers[origin] = (RequestPacer(first[0].delay), first[1])
-        return entry if entry is not None else (None, None)
+                entry = self._pacers[origin] = (RequestPacer(first[0].delay), None)
+        return (entry[0] if entry is not None else None), deadline
 
-    def _fetch_rules(self, origin: str) -> Tuple[Optional[RobotsRules], str, str]:
+    def _fetch_rules(self, origin: str) -> _Answer:
         if origin not in self._origins:
             robots_url = f"{origin}/robots.txt"
             status, body, fetched_from = self._fetch_following_redirects(robots_url)
@@ -375,7 +431,11 @@ class RobotsPolicy:
                 entry = (RobotsRules.parse(body, self.user_agent), "robots.txt parsed")
             if fetched_from != robots_url:
                 entry = (entry[0], f"{entry[1]} (redirected to {fetched_from})")
-            self._origins[origin] = (entry[0], entry[1], robots_url)
+            if status is None and body.startswith(_OUT_OF_TIME):
+                # The run's own limit says nothing about the site: not kept, so a later run
+                # with this policy asks again.
+                return _Answer(None, entry[1], robots_url, out_of_time=True)
+            self._origins[origin] = _Answer(entry[0], entry[1], robots_url)
         return self._origins[origin]
 
     def _fetch_following_redirects(self, robots_url: str) -> Tuple[Optional[int], str, str]:
@@ -393,29 +453,32 @@ class RobotsPolicy:
             hold = not_before - time.monotonic()
             if hold > 0:
                 if deadline is not None and time.monotonic() + hold >= deadline:
-                    return None, "run deadline exceeded before robots.txt was fetched", url
+                    return None, f"{_OUT_OF_TIME} before robots.txt was fetched", url
                 time.sleep(hold)
             timeout = self.timeout
             if pacer is not None:
                 if not pacer.wait_sync(deadline):
-                    return None, "run deadline exceeded before robots.txt was fetched", url
+                    return None, f"{_OUT_OF_TIME} before robots.txt was fetched", url
                 if deadline is not None:
                     timeout = max(0.001, min(timeout, deadline - time.monotonic()))
             asked: Optional[float] = None
             try:
                 status, body, *rest = fetch(url, self.user_agent, timeout)
-                asked = retry_after_seconds(rest[0] if rest else None)
-                if pacer is not None and asked is not None:
+                retry_after = rest[0] if rest else None
+                asked = retry_after_seconds(retry_after)
+                if pacer is not None:
                     # Any response may ask for it, a redirect included; applied before the
                     # request ends, so no request waiting for the origin starts sooner.
-                    pacer.cool_down(asked)
+                    if asked is not None:
+                        pacer.cool_down(asked)
+                    back_off(pacer, status, retry_after, 1)
             finally:
                 if pacer is not None:
                     pacer.finished()
             if asked is not None:
                 not_before = time.monotonic() + asked
             if deadline is not None and time.monotonic() >= deadline:
-                return None, "run deadline exceeded while robots.txt was fetched", url
+                return None, f"{_OUT_OF_TIME} while robots.txt was fetched", url
             if status not in REDIRECT_STATUSES:
                 return status, body, url
             if not body.strip():
@@ -435,9 +498,9 @@ class RobotsPolicy:
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.netloc:
             return RobotsDecision(True, None, "non-http scheme", "")
-        rules, note, robots_url = self._rules_for(url)
+        rules, note, robots_url, out_of_time = self._rules_for(url)
         if rules is None:
-            return RobotsDecision(False, None, note, robots_url)
+            return RobotsDecision(False, None, note, robots_url, out_of_time)
         return RobotsDecision(rules.allows(url), rules.crawl_delay, note, robots_url)
 
 

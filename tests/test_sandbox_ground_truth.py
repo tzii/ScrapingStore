@@ -9,10 +9,11 @@ only the standard library, so a parser bug cannot leak into the expected values.
 from __future__ import annotations
 
 import ast
+import gzip
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterator, List
 
 import pytest
 
@@ -22,7 +23,10 @@ from scrapingstore.sources.oxylabs import OxylabsAdapter
 from scrapingstore.sources.results import ScrapeRunResult, clean_products
 from scrapingstore.transport.archive import reparse_run
 from scrapingstore.transport.details import collect_detail_stock
+from scrapingstore.transport.rate_limit import RobotsRules
+from scripts.sandbox_fixtures import Fetcher, robots_allow, robots_rules
 from scripts.sandbox_truth import build_expected, render
+from tests.loopback import Handler, LoopbackSite, html, redirect, serve
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "oxylabs_sandbox"
@@ -202,45 +206,128 @@ def test_detail_page_stock_is_reproduced_by_reparse_from_archived_html(db_manage
     _compare({p.source_id: p for p in reparsed if p.source_id}, "categories")
 
 
-def test_the_fixture_download_does_not_follow_redirects(monkeypatch):
+# --- scripts/sandbox_fixtures.py against a local server (tests/loopback.py) ---
+
+UA = "ScrapingStore/test (+https://example.test)"
+
+
+@pytest.fixture
+def site(monkeypatch) -> Iterator[LoopbackSite]:
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)  # no proxy between the client and 127.0.0.1
+    for site in serve(LoopbackSite()):
+        site.routes["/page"] = lambda path, count: html("<html>page</html>")
+        yield site
+
+
+def _robots(*lines: str) -> Handler:
+    return lambda path, count: (200, {}, "\n".join(lines).encode())
+
+
+def test_the_fixture_download_does_not_follow_redirects(site):
     """Fourth review: a 302 was saved and logged as the original URL with the target's bytes."""
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    site.routes["/source"] = lambda path, count: redirect("/destination")
+    fetcher = Fetcher(UA, min_interval=0)
+    target = site.url("/destination")
+    with pytest.raises(SystemExit, match=f"HTTP 302 redirect to {target}; not saved"):
+        fetcher.get(site.url("/source"))
+    assert site.paths() == ["/robots.txt", "/source"] and fetcher.log == []
+    assert fetcher.get(site.url("/page")) == b"<html>page</html>"
+    assert [entry["url"] for entry in fetcher.log] == [site.url("/page")]
+    assert site.paths()[2:] == ["/page"]  # robots.txt is read once
 
-    from scripts.sandbox_fixtures import Fetcher
 
-    arrived: List[str] = []
+def test_the_fixture_download_obeys_robots_txt(site):
+    """Issue #16: pages were requested without a look at robots.txt."""
+    site.routes["/robots.txt"] = _robots("User-agent: *", "Disallow: /", "Allow: /page$")
+    fetcher = Fetcher(UA, min_interval=0)
+    assert fetcher.get(site.url("/page")) == b"<html>page</html>"
+    with pytest.raises(SystemExit, match="/products/1: forbidden by .*/robots.txt; not requested"):
+        fetcher.get(site.url("/products/1"))
+    assert site.paths() == ["/robots.txt", "/page"]
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args: object) -> None:
-            pass
 
-        def do_GET(self) -> None:
-            arrived.append(self.path)
-            if self.path == "/source":
-                self.send_response(302)
-                self.send_header("Location", "/destination")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            body = b"<html>page</html>"
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+@pytest.mark.parametrize("status", [302, 429, 500, 507])
+def test_the_fixture_download_stops_when_robots_txt_cannot_be_read(site, status):
+    site.routes["/robots.txt"] = lambda path, count: (status, {"Location": "/rules.txt"}, b"")
+    with pytest.raises(SystemExit, match=f"/robots.txt: HTTP {status}; rules unknown"):
+        Fetcher(UA, min_interval=0).get(site.url("/page"))
+    assert site.paths() == ["/robots.txt"]
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{server.server_port}"
-    try:
-        for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
-            monkeypatch.delenv(name, raising=False)  # no proxy between the client and 127.0.0.1
-        fetcher = Fetcher("test-agent", min_interval=0)
-        with pytest.raises(SystemExit, match=f"HTTP 302 redirect to {base}/destination; not saved"):
-            fetcher.get(f"{base}/source")
-        assert arrived == ["/source"] and fetcher.log == []
-        assert fetcher.get(f"{base}/page") == b"<html>page</html>"
-        assert [entry["url"] for entry in fetcher.log] == [f"{base}/page"]
-    finally:
-        server.shutdown()
-        server.server_close()
+
+def test_the_fixture_download_stops_at_a_robots_txt_it_cannot_decode(site):
+    """Review of #26: gzipped rules forbidding /products read as no rules."""
+    rules = gzip.compress(b"User-agent: *\nDisallow: /page")
+    site.routes["/robots.txt"] = lambda path, count: (200, {"Content-Encoding": "gzip"}, rules)
+    with pytest.raises(SystemExit, match="/robots.txt: sent as gzip; rules unknown"):
+        Fetcher(UA, min_interval=0).get(site.url("/page"))
+    assert site.paths() == ["/robots.txt"]
+
+
+@pytest.mark.parametrize("value", ["1", "2.5", ".35", "2.", "0", "-1", "x", "nan", ""])
+def test_the_fixture_download_reads_a_crawl_delay_as_the_scraper_does(value):
+    text = f"User-agent: *\nCrawl-delay: {value}"
+    assert robots_rules(text, UA)[1] == (RobotsRules.parse(text, UA).crawl_delay or 0)
+
+
+def test_the_fixture_download_stops_at_a_very_long_crawl_delay(site):
+    site.routes["/robots.txt"] = _robots("User-agent: *", "Crawl-delay: 1e9")
+    with pytest.raises(SystemExit, match="asks for 1e\\+09 s between requests; stopped"):
+        Fetcher(UA, min_interval=0).get(site.url("/page"))
+
+
+def test_the_fixture_download_keeps_a_crawl_delay_and_a_retry_after(site):
+    """Issue #16: after a response with Retry-After: 4 the next request left 0.051 s later."""
+    site.routes["/robots.txt"] = _robots("User-agent: scrapingstore", "Crawl-delay: 0.3")
+    site.routes["/slow"] = lambda path, count: (200, {"Retry-After": "1"}, b"slow down")
+    fetcher = Fetcher(UA, min_interval=0.05)
+    for path in ("/page", "/slow", "/page"):
+        fetcher.get(site.url(path))
+    gaps = site.gaps()
+    assert min(gaps[:2]) >= 0.3 - 0.03 and gaps[2] >= 1.0
+    assert fetcher.min_interval == 0.3
+    assert fetcher.robots[site.base] == {
+        "url": site.url("/robots.txt"),
+        "status": 200,
+        "crawl_delay": 0.3,
+    }
+
+
+@pytest.mark.parametrize("status", [429, 503, 507])
+def test_the_fixture_download_stops_at_a_throttled_page(site, status):
+    site.routes["/page"] = lambda path, count: (status, {"Retry-After": "0"}, b"")
+    fetcher = Fetcher(UA, min_interval=0)
+    with pytest.raises(SystemExit, match=f"HTTP {status}; not saved"):
+        fetcher.get(site.url("/page"))
+    assert site.paths() == ["/robots.txt", "/page"] and fetcher.log == []
+
+
+def test_the_fixture_download_does_not_sit_out_a_very_long_retry_after(site):
+    site.routes["/page"] = lambda path, count: (200, {"Retry-After": "86400"}, b"busy")
+    with pytest.raises(SystemExit, match="HTTP 200 asks to wait 86400 s; stopped"):
+        Fetcher(UA, min_interval=0).get(site.url("/page"))
+
+
+@pytest.mark.parametrize(
+    "lines, allowed",
+    [
+        ([], True),
+        (["User-agent: *", "Disallow:"], True),
+        (["User-agent: *", "Disallow: /"], False),
+        (["User-agent: other", "Disallow: /"], True),
+        (["User-agent: *", "Disallow: /", "User-agent: ScrapingStore", "Disallow: /x"], True),
+        (["User-agent: ScrapingStore/9", "User-agent: other", "Disallow: /products"], False),
+        (["User-agent: *", "Allow: /", "Disallow: /products"], False),  # longest, not first
+        (["User-agent: *", "Disallow: /products", "Allow: /products?page="], True),
+        (["User-agent: *", "Disallow: /%70roducts", "Allow: /products"], True),  # a tie
+        (["User-agent: *", "Disallow: /*?page=2$"], False),
+        (["User-agent: *", "Disallow: /products$"], True),
+        (["User-agent: *", "Crawl-delay: 1", "User-agent: other", "Disallow: /"], False),
+    ],
+)
+def test_the_fixture_download_reads_robots_txt_as_the_scraper_does(lines, allowed):
+    """Its reader is its own (the script imports nothing from scrapingstore), but the two must
+    agree on what they may fetch."""
+    url, text = "https://shop.test/products?page=2", "\n".join(lines)
+    assert robots_allow(robots_rules(text, UA)[0], url) is allowed
+    assert RobotsRules.parse(text, UA).allows(url) is allowed

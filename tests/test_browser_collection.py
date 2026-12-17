@@ -424,3 +424,53 @@ def test_a_slow_robots_txt_elsewhere_does_not_starve_the_site(site):
         site.url("/products"), delay=0, timeout=1, robots=robots, max_attempts=1
     ).scrape(1)
     assert run.status == "complete" and len(run.products) == 1, run.pages[0].errors
+
+
+@pytest.mark.parametrize("where", ["page", "script"])
+def test_a_5xx_that_is_not_retried_holds_back_the_next_request(site, monkeypatch, where):
+    """Issue #15: after a 507 without Retry-After the next request started 0.119 s later."""
+    monkeypatch.setenv("RETRY_BACKOFF", "0.8")
+
+    def respond(path: str, count: int) -> Reply:
+        if page_number(path) == 1 and where == "page":
+            return 507, {}, b"full"
+        script = "<script src='/a.js'></script>" if where == "script" else ""
+        return html(f"<body>{script}{card_html(identity=str(page_number(path)))}</body>")
+
+    site.routes["/products"] = respond
+    site.routes["/a.js"] = lambda path, count: (507, {}, b"full")
+    run = BrowserScraper(site.url("/products"), delay=0, timeout=5, concurrency=1).scrape(2)
+    if where == "page":
+        assert [(p.http_status, p.attempts) for p in run.pages] == [(507, 1), (200, 1)]
+        assert site.paths() == ["/products", "/products?page=2"]
+        assert site.gaps()[0] >= 0.8 - 0.03
+    else:
+        assert site.paths()[:3] == ["/products", "/a.js", "/products?page=2"]
+        assert site.gaps()[1] >= 0.8 - 0.03
+
+
+def test_a_browser_used_directly_keeps_the_crawl_delay(site):
+    """Issue #14: only the CLI applied robots.txt's Crawl-delay."""
+    site.routes["/products"] = lambda path, count: html(
+        f"<body>{card_html(identity=str(page_number(path)))}</body>"
+    )
+    asked_at: List[float] = []
+
+    def fetch(url: str, ua: str, timeout: float):
+        asked_at.append(time.monotonic())
+        return 200, "User-agent: *\nCrawl-delay: 0.4"
+
+    robots = RobotsPolicy(UA, fetch=fetch)
+    run = BrowserScraper(site.url("/products"), delay=0.02, timeout=5, robots=robots).scrape(3)
+    assert run.status == "complete" and len(site.arrivals) == 3 and len(asked_at) == 1
+    assert site.arrivals[0].at - asked_at[0] >= 0.4 - 0.03
+    assert min(site.gaps()) >= 0.4 - 0.03
+    assert run.configuration["delay"] == 0.4
+
+
+def test_a_browser_run_out_of_time_for_robots_txt_ends_as_deadline(site):
+    """Review of #26: it ended as "robots_disallowed", though the site had forbidden nothing."""
+    robots = RobotsPolicy(UA, fetch=lambda url, ua, timeout: (302, "/rules.txt", "9"))
+    scraper = BrowserScraper(site.url("/products"), delay=0, run_timeout=4, robots=robots)
+    run = scraper.scrape(1)
+    assert run.stop_reason == "deadline" and run.errors and site.paths() == []

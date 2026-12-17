@@ -28,8 +28,10 @@ from scrapingstore.transport.rate_limit import (
     TRANSIENT_STATUSES,
     RequestPacer,
     RobotsPolicy,
+    back_off,
     retry_after_seconds,
     retry_delay,
+    worth_retrying,
 )
 
 DetailCallback = Callable[[DetailPageResult, ScrapeRunResult], None]
@@ -221,7 +223,11 @@ class HttpDetailFetcher:
     def __call__(self, url: str) -> FetchOutcome:
         outcome = FetchOutcome()
         if self.robots is not None:
-            decision = self.robots.check(url)
+            decision = self.robots.check_paced(url, self.pacer, deadline=self.deadline)
+            if decision.out_of_time:  # nothing is known about the page: a failure, not a skip
+                outcome.errors.append("run deadline exceeded")
+                outcome.reason = "run deadline exceeded before the detail page was fetched"
+                return outcome
             if not decision.allowed:
                 outcome.skipped = True
                 outcome.errors = [f"robots_disallowed: {decision.robots_url} forbids this page"]
@@ -239,11 +245,14 @@ class HttpDetailFetcher:
             outcome.attempts = attempt
             request_timeout = self.timeout if left is None else max(0.001, min(self.timeout, left))
             retry_after: Optional[str] = None
+            seen: Dict[str, Any] = {}  # the status and Retry-After, once the headers are in
 
-            def note_headers(response: Any) -> None:
+            def note_headers(response: Any, seen: Dict[str, Any] = seen) -> None:
                 # Any response may ask the crawler to wait (the next product's page waits
                 # too), even one whose body then breaks off or arrives too slowly.
-                asked = retry_after_seconds(response.headers.get("Retry-After"))
+                seen["status"] = response.status_code
+                seen["retry_after"] = response.headers.get("Retry-After")
+                asked = retry_after_seconds(seen["retry_after"])
                 if asked is not None:
                     self.pacer.cool_down(asked)
 
@@ -258,6 +267,7 @@ class HttpDetailFetcher:
                         allow_redirects=False,
                     )
                 finally:  # the next request also waits `delay` after this response
+                    back_off(self.pacer, seen.get("status"), seen.get("retry_after"), attempt)
                     self.pacer.finished()
             except _TRANSIENT_ERRORS as exc:
                 outcome.elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
@@ -265,6 +275,8 @@ class HttpDetailFetcher:
                 late = self._left(time.monotonic())
                 if late is not None and late <= 0:  # cut off by the run deadline
                     outcome.reason = "run deadline exceeded while the detail page was fetched"
+                    return outcome
+                if not worth_retrying(seen.get("status")):
                     return outcome
             except requests.RequestException as exc:
                 outcome.elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
