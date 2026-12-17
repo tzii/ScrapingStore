@@ -375,3 +375,25 @@ def test_catalog_and_metadata_share_snapshot_during_concurrent_collection(tmp_pa
         assert db.get_latest_run()["run_id"] == "run-2"
     finally:
         db.close()
+
+
+def test_the_latest_observation_comes_from_the_newest_given_run_however_old(db_manager):
+    """Tenth review: the report validated every observation of each key (13,140 on a
+    year's ledger) to find its newest one in a covered run. Runs are now searched newest
+    first, 100 at a time, through the primary key; the answer must not change."""
+    from datetime import timedelta
+
+    start = datetime(2026, 1, 1, 10, tzinfo=timezone.utc)
+    runs = [f"run-{day:03d}" for day in range(130)]
+    for day, run_id in enumerate(runs):
+        when = start + timedelta(days=day)
+        db_manager.save_collection(
+            [product(run_id, price=float(day + 1), price_raw=f"{day + 1},00 €", scraped_at=when)],
+            manifest(run_id, started_at=when.isoformat()),
+        )
+    key = product().source_key
+    newest = db_manager.get_latest_observations([key, "url:never-seen"], runs[:120])
+    assert set(newest) == {key} and newest[key].price == 120.0
+    # The newest given run that saw it is past the first batch of 100.
+    assert db_manager.get_latest_observations([key], runs[:5])[key].price == 5.0
+    assert db_manager.get_latest_observations([key], []) == {}

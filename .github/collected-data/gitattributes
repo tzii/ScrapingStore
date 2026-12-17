@@ -1,0 +1,4 @@
+# Copied to the collected-data branch as .gitattributes (it is not named that here, so it
+# does not apply to this template folder). Ledger files are kept byte for byte: raw XML
+# and manifests are evidence.
+* -text

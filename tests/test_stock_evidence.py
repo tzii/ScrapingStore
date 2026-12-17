@@ -578,6 +578,7 @@ class FakeClock:
 def test_no_request_starts_after_the_deadline_even_if_the_wait_overshoots(monkeypatch):
     clock = FakeClock(oversleep=0.2)
     monkeypatch.setattr("scrapingstore.transport.details.time", clock)
+    monkeypatch.setattr("scrapingstore.transport.rate_limit.time", clock)  # the pacer's clock
     session = ScriptedSession()
     fetch = HttpDetailFetcher(session, delay=0.5, deadline=0.6)  # next request at 0.5
     outcome = fetch("https://sandbox.oxylabs.io/products/1")
@@ -630,7 +631,7 @@ def test_unarchived_detail_pages_have_a_checksum_but_no_archive_reference():
     detail.archived = False
     entry = run.manifest()["detail_pages"]["pages"][0]
     assert entry["content_sha256"] and entry["raw_blob_sha256"] is None
-    assert run.raw_detail_pages == []
+    assert run.raw_detail_pages == {}
 
 
 def _save(db, run: ScrapeRunResult) -> None:
@@ -870,6 +871,17 @@ def test_negated_and_conditional_text_does_not_confirm_in_stock(text, og, availa
         b'content="InStock"', f'content="{og}"'.encode()
     )
     assert OxylabsAdapter().parse_detail_availability(page).availability == availability
+
+
+@pytest.mark.parametrize("status", [404, 410, 301])
+def test_a_retry_after_on_any_detail_response_delays_the_next_request(status):
+    """Fifth review: a Retry-After counted only on a 429/5xx."""
+    run = few_products(2)
+    first_url = run.products[0].product_url
+    session = ScriptedSession({first_url: (status, {"Retry-After": "0.3"})})
+    collect_detail_stock(run, OxylabsAdapter(), delay=0.01, max_attempts=1, session=session)  # type: ignore[arg-type]
+    assert len(session.calls) == 2
+    assert session.calls[1]["at"] - session.calls[0]["at"] >= 0.3
 
 
 @pytest.mark.parametrize(

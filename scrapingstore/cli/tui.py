@@ -7,7 +7,11 @@ from rich.panel import Panel
 from rich.table import Table
 
 from scrapingstore import __version__
-from scrapingstore.analytics.comparison import compare_observations, format_diff_summary
+from scrapingstore.analytics.comparison import (
+    compare_observations,
+    format_diff_summary,
+    format_money,
+)
 from scrapingstore.ledger.database import DatabaseManager
 from scrapingstore.quality.smells import detect_smells
 
@@ -96,7 +100,7 @@ def run_tui(db: DatabaseManager, *, console: Console | None = None) -> None:
                 tbl.add_row(
                     str(i),
                     p.name,
-                    f"€{p.price:.2f}" if p.price is not None else "—",
+                    format_money(p.price, p.currency),
                     p.availability,
                     p.category or "—",
                 )
@@ -116,7 +120,7 @@ def run_tui(db: DatabaseManager, *, console: Console | None = None) -> None:
             for p in hits[:20]:
                 tbl.add_row(
                     p.name,
-                    f"€{p.price:.2f}" if p.price is not None else "Unavailable",
+                    format_money(p.price, p.currency) if p.price is not None else "Unavailable",
                     p.availability,
                     p.category or "—",
                 )

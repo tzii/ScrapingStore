@@ -23,7 +23,14 @@ import requests
 from scrapingstore.config import get_settings
 from scrapingstore.ledger.models import Product
 from scrapingstore.sources.results import DetailPageResult, ScrapeRunResult
-from scrapingstore.transport.rate_limit import TRANSIENT_STATUSES, retry_delay
+from scrapingstore.transport.bounded import get_within
+from scrapingstore.transport.rate_limit import (
+    TRANSIENT_STATUSES,
+    RequestPacer,
+    RobotsPolicy,
+    retry_after_seconds,
+    retry_delay,
+)
 
 DetailCallback = Callable[[DetailPageResult, ScrapeRunResult], None]
 
@@ -54,6 +61,8 @@ class FetchOutcome:
     errors: List[str] = field(default_factory=list)
     # Stock reason to record when there is no content; defaults to the fetch errors.
     reason: Optional[str] = None
+    # Deliberately not requested (robots.txt forbids it): skipped, not failed.
+    skipped: bool = False
 
 
 Fetcher = Callable[[str], FetchOutcome]
@@ -138,7 +147,11 @@ def resolve_detail_stock(
             detail.http_status = outcome.http_status
             detail.attempts = outcome.attempts
             detail.elapsed_ms = outcome.elapsed_ms
-            if outcome.content is None:
+            if outcome.skipped:
+                detail.status = "skipped"
+                detail.errors = outcome.errors
+                detail.failure_reason = outcome.reason
+            elif outcome.content is None:
                 detail.status = "failed"
                 detail.errors = outcome.errors or ["no response"]
                 detail.failure_reason = outcome.reason
@@ -160,7 +173,7 @@ def resolve_detail_stock(
 
 def _apply(product: Product, detail: DetailPageResult, adapter: Any) -> None:
     if detail.status == "skipped":
-        product.availability_reason = "no detail page to read stock from"
+        product.availability_reason = detail.failure_reason or "no detail page to read stock from"
     elif detail.raw_html is None:
         product.availability = "Unknown"
         product.availability_raw = None
@@ -174,10 +187,12 @@ def _apply(product: Product, detail: DetailPageResult, adapter: Any) -> None:
 class HttpDetailFetcher:
     """Fetch detail pages one at a time, politely, within the run's deadline.
 
-    Requests start at least `delay` seconds apart (counted from the previous request's
-    start, including the last listing page). Redirects are not followed: a page that moved
-    is recorded as a failure, so no request leaves the host or skips the spacing. A 429/5xx
-    cooldown (Retry-After, or exponential backoff) also delays the next product's request.
+    Requests wait on a RequestPacer: given the run's own (the CLI passes the listing
+    scraper's), each starts at least `delay` after the previous request to the site started
+    and after its response arrived, the listing pages and their cooldowns included.
+    Redirects are not followed: a page that moved is recorded as a failure, so no request
+    leaves the host or skips the spacing. A 429/5xx cooldown (Retry-After, or exponential
+    backoff) also delays the next product's request.
     """
 
     def __init__(
@@ -188,44 +203,69 @@ class HttpDetailFetcher:
         timeout: float = 30.0,
         max_attempts: int = 3,
         deadline: Optional[float] = None,
+        robots: Optional[RobotsPolicy] = None,
+        pacer: Optional[RequestPacer] = None,
     ) -> None:
         self.session = session
+        self.robots = robots
         self.delay = delay
         self.timeout = timeout
         self.max_attempts = max_attempts
         self.deadline = deadline
-        self.next_start = time.monotonic() + delay
+        # Without the run's pacer, the first request waits `delay` from now.
+        self.pacer = pacer or RequestPacer(delay, last_start=time.monotonic())
 
     def _left(self, at: float) -> Optional[float]:
         return None if self.deadline is None else self.deadline - at
 
     def __call__(self, url: str) -> FetchOutcome:
         outcome = FetchOutcome()
+        if self.robots is not None:
+            decision = self.robots.check(url)
+            if not decision.allowed:
+                outcome.skipped = True
+                outcome.errors = [f"robots_disallowed: {decision.robots_url} forbids this page"]
+                outcome.reason = "robots.txt forbids the detail page"
+                return outcome
         for attempt in range(1, self.max_attempts + 1):
-            left = self._left(max(self.next_start, time.monotonic()))
-            if left is not None and left <= 0:
+            # False when the request could only start at or after the deadline, including
+            # when the wait itself overslept past it.
+            if not self.pacer.wait_sync(self.deadline):
                 outcome.errors.append("run deadline exceeded")
                 outcome.reason = "run deadline exceeded before the detail page was fetched"
                 return outcome
-            # Windows timers can wake a fraction of a millisecond before the monotonic clock
-            # says the wait is over, so check again rather than start early.
-            while (wait := self.next_start - time.monotonic()) > 0:
-                time.sleep(wait)
             started = time.monotonic()
             left = self._left(started)
-            if left is not None and left <= 0:  # the wait itself ran past the deadline
-                outcome.errors.append("run deadline exceeded")
-                outcome.reason = "run deadline exceeded before the detail page was fetched"
-                return outcome
-            self.next_start = started + self.delay
             outcome.attempts = attempt
             request_timeout = self.timeout if left is None else max(0.001, min(self.timeout, left))
             retry_after: Optional[str] = None
+
+            def note_headers(response: Any) -> None:
+                # Any response may ask the crawler to wait (the next product's page waits
+                # too), even one whose body then breaks off or arrives too slowly.
+                asked = retry_after_seconds(response.headers.get("Retry-After"))
+                if asked is not None:
+                    self.pacer.cool_down(asked)
+
             try:
-                response = self.session.get(url, timeout=request_timeout, allow_redirects=False)
+                try:
+                    # Body included, within request_timeout (never past the run deadline).
+                    response, body = get_within(
+                        self.session,
+                        url,
+                        request_timeout,
+                        on_headers=note_headers,
+                        allow_redirects=False,
+                    )
+                finally:  # the next request also waits `delay` after this response
+                    self.pacer.finished()
             except _TRANSIENT_ERRORS as exc:
                 outcome.elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
                 outcome.errors = [f"{type(exc).__name__}: {exc}"]
+                late = self._left(time.monotonic())
+                if late is not None and late <= 0:  # cut off by the run deadline
+                    outcome.reason = "run deadline exceeded while the detail page was fetched"
+                    return outcome
             except requests.RequestException as exc:
                 outcome.elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
                 outcome.errors = [f"{type(exc).__name__}: {exc}"]
@@ -234,13 +274,14 @@ class HttpDetailFetcher:
                 finished = time.monotonic()
                 outcome.http_status = response.status_code
                 outcome.elapsed_ms = round((finished - started) * 1000.0, 2)
+                retry_after = response.headers.get("Retry-After")
                 late = self._left(finished)
                 if late is not None and late < 0:
                     outcome.errors = ["response arrived after the run deadline"]
                     outcome.reason = "run deadline exceeded while the detail page was fetched"
                     return outcome
                 if 200 <= response.status_code < 300:
-                    outcome.content = response.content
+                    outcome.content = body
                     outcome.errors = []
                     return outcome
                 if 300 <= response.status_code < 400:
@@ -251,12 +292,9 @@ class HttpDetailFetcher:
                 outcome.errors = [f"HTTP {response.status_code}"]
                 if response.status_code not in TRANSIENT_STATUSES:
                     return outcome
-                retry_after = response.headers.get("Retry-After")
             # Transient failure: cool down before the next request to this host, whether it
             # is a retry of this page or the next product's page.
-            self.next_start = max(
-                self.next_start, time.monotonic() + retry_delay(attempt, retry_after)
-            )
+            self.pacer.cool_down(retry_delay(attempt, retry_after))
         return outcome
 
 
@@ -270,8 +308,14 @@ def collect_detail_stock(
     deadline: Optional[float] = None,
     session: Optional[requests.Session] = None,
     on_detail: Optional[DetailCallback] = None,
+    robots: Optional[RobotsPolicy] = None,
+    pacer: Optional[RequestPacer] = None,
 ) -> None:
-    """Fetch the detail page of every in-scope product and record its stock on the product."""
+    """Fetch the detail page of every in-scope product and record its stock on the product.
+
+    Pass the listing scraper's `pacer` so the first detail request keeps the spacing (and
+    any cooldown) after the last listing request.
+    """
     if not supports_detail_stock(adapter):
         run.errors.append(
             f"stock_from_details: the {getattr(adapter, 'name', 'selected')} source "
@@ -283,7 +327,13 @@ def collect_detail_stock(
     if own_session:
         http.headers.update({"User-Agent": get_settings().user_agent})
     fetcher = HttpDetailFetcher(
-        http, delay=delay, timeout=timeout, max_attempts=max_attempts, deadline=deadline
+        http,
+        delay=delay,
+        timeout=timeout,
+        max_attempts=max_attempts,
+        deadline=deadline,
+        robots=robots,
+        pacer=pacer,
     )
     try:
         resolve_detail_stock(run, adapter, fetcher, on_detail=on_detail)

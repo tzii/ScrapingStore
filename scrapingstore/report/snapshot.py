@@ -87,7 +87,9 @@ def _normalize_row(raw: Dict[str, Any]) -> Dict[str, Any]:
         "availability": str(raw.get("availability") or "Unknown"),
         "image_url": raw.get("image_url"),
         "scraped_at": scraped_iso,
-        "currency": str(raw.get("currency") or "EUR"),
+        # An empty currency is a stated unknown (a feed price without its unit) and stays
+        # empty; only a record from before the field existed defaults to EUR.
+        "currency": "EUR" if raw.get("currency") is None else str(raw["currency"]),
         "price_raw": raw.get("price_raw"),
         "price_status": str(
             raw.get("price_status") or ("known" if price is not None else "missing")

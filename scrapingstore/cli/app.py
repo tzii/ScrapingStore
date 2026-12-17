@@ -8,7 +8,7 @@ import time
 import webbrowser
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 import typer
@@ -24,12 +24,14 @@ from scrapingstore.cli.tui import run_tui
 from scrapingstore.config import get_settings
 from scrapingstore.io_utils import atomic_write_text, utc_now
 from scrapingstore.ledger.database import HISTORY_VERSION, DatabaseManager
+from scrapingstore.ledger.models import Product
 from scrapingstore.logger import get_logger, setup_logger
 from scrapingstore.quality.gates import evaluate_quality_gate
 from scrapingstore.quality.smells import detect_smells
 from scrapingstore.report.generator import generate_dashboard
 from scrapingstore.report.snapshot import ReportSnapshot
 from scrapingstore.sources.base import SourceAdapter
+from scrapingstore.sources.itch import ItchFeedAdapter
 from scrapingstore.sources.mock_market import MockMarket
 from scrapingstore.sources.oxylabs import OxylabsAdapter
 from scrapingstore.sources.recipe import JsonLdAdapter, RecipeAdapter
@@ -48,7 +50,7 @@ from scrapingstore.transport.details import (
     supports_detail_stock,
 )
 from scrapingstore.transport.http import StaticScraper
-from scrapingstore.transport.rate_limit import check_robots_txt
+from scrapingstore.transport.rate_limit import RequestPacer, RobotsPolicy
 
 app = typer.Typer(
     help="ScrapingStore: track product prices and stock across repeated collections.",
@@ -67,6 +69,7 @@ class ScraperType(str, Enum):
 class SourceKind(str, Enum):
     oxylabs = "oxylabs"
     jsonld = "jsonld"
+    itch = "itch"
     mock = "mock"
 
 
@@ -77,6 +80,8 @@ def _resolve_adapter(
         return RecipeAdapter.from_toml(recipe)
     if source == SourceKind.jsonld:
         return JsonLdAdapter()
+    if source == SourceKind.itch:
+        return ItchFeedAdapter()
     return OxylabsAdapter()
 
 
@@ -87,13 +92,16 @@ def _create_scraper(
     base_url: Optional[str] = None,
     adapter: Optional[SourceAdapter] = None,
     on_page=None,
+    robots: Optional[RobotsPolicy] = None,
+    pacer: Optional[RequestPacer] = None,
 ) -> BaseScraper:
     url = base_url or get_settings().base_url
+    options = {"adapter": adapter, "on_page": on_page, "robots": robots, "pacer": pacer}
     if scraper_type == ScraperType.static:
-        return StaticScraper(base_url=url, delay=delay, adapter=adapter, on_page=on_page)
+        return StaticScraper(base_url=url, delay=delay, **options)
     if scraper_type == ScraperType.browser:
-        return BrowserScraper(base_url=url, delay=delay, adapter=adapter, on_page=on_page)
-    return AutoScraper(base_url=url, delay=delay, adapter=adapter, on_page=on_page)
+        return BrowserScraper(base_url=url, delay=delay, **options)
+    return AutoScraper(base_url=url, delay=delay, **options)
 
 
 def _diagnose_errors(run: ScrapeRunResult) -> list[str]:
@@ -117,24 +125,128 @@ def _diagnose_errors(run: ScrapeRunResult) -> list[str]:
     return hints
 
 
+def _scope_label(template: str, history: list) -> str:
+    """Fill {first}, {last} (UTC dates of the first and last run shown) and {runs}."""
+    starts = sorted(str(m.get("started_at"))[:10] for m, _ in history if m.get("started_at"))
+    values = {
+        "first": starts[0] if starts else "n/a",
+        "last": starts[-1] if starts else "n/a",
+        "runs": len(history),
+    }
+    try:
+        return template.format(**values)
+    except (KeyError, IndexError, ValueError) as exc:
+        raise ValueError(
+            f"--scope {template!r}: unknown placeholder {exc}; use {{first}}, {{last}} or {{runs}}"
+        ) from exc
+
+
+def coverage_gap(manifest: Dict[str, Any], require_pages: int = 0) -> Optional[str]:
+    """Why a run cannot stand for what its source held (None when it can): it did not
+    complete, or one of pages 1..require_pages has no products. Comparing with such a run
+    would report its missing products as gone, and their return as new. With require_pages
+    (the daily rule, as scripts/check_latest_run.py applies it) a degraded run, one whose
+    data failed the quality gate, does not count either."""
+    status = manifest.get("status")
+    if status != "complete" and (require_pages or status != "degraded"):
+        return f"run {status}"
+    pages = {page.get("page"): page for page in manifest.get("pages") or []}
+    for number in range(1, require_pages + 1):
+        page = pages.get(number) or {}
+        if page.get("status") != "success" or not page.get("products"):
+            return f"page {number} has no products"
+    return None
+
+
+def _eligible_catalog(
+    db: DatabaseManager,
+    products: List[Product],
+    excluded: List[Dict[str, Any]],
+    covered: List[Dict[str, Any]],
+) -> List[Product]:
+    """The catalog without what runs left out of the report saw: a product last seen by one
+    takes its latest observation from a run that covers its source, however long ago (not
+    only from the runs the report shows), and is dropped if none saw it."""
+    excluded_ids = {m.get("run_id") for m in excluded}
+    latest = db.get_latest_observations(
+        {p.source_key for p in products if p.last_run_id in excluded_ids},
+        [str(m.get("run_id")) for m in covered],
+    )
+    catalog: List[Product] = []
+    for product in products:
+        if product.last_run_id not in excluded_ids:
+            catalog.append(product)
+        elif product.source_key in latest:
+            catalog.append(latest[product.source_key])
+    return catalog
+
+
 def _generate_pipeline_dashboard(
     db: DatabaseManager,
     dashboard_path: Optional[str] = None,
     run_id: Optional[str] = None,
     *,
     history_runs: int = 12,
+    scope: Optional[str] = None,
+    require_pages: int = 0,
 ) -> str:
-    """Write the HTML report for the catalog (with run history) or for one saved run."""
+    """Write the HTML report for the catalog (with run history) or for one saved run. The
+    history holds only runs that cover their source (coverage_gap); the scope says how many
+    were left out."""
     if run_id is None:
         products, run = db.get_catalog_snapshot()
-        history = db.get_multi_run_history(limit=history_runs)
-        snapshot = ReportSnapshot.from_products(products, run=run, history=history)
+        # Every saved run with observations, oldest first: which runs are left out, and what
+        # the catalog may hold, does not depend on how many runs the report shows.
+        archived = [
+            m
+            for m in reversed(db.list_runs(limit=None))
+            if m.get("history_version") == HISTORY_VERSION
+        ]
+        covered = [m for m in archived if coverage_gap(m, require_pages) is None]
+        excluded = [m for m in archived if coverage_gap(m, require_pages) is not None]
+        history = [(m, db.get_run_products(str(m["run_id"]))) for m in covered[-history_runs:]]
+        shown_from = str(history[0][0].get("started_at")) if history else ""
+        kept = {m.get("run_id") for m, _ in history}
+        left_out = [m for m in excluded if str(m.get("started_at")) >= shown_from]
+        # Each run shown says how many were left out just before it, so a change it shows
+        # is told as one since the run before (the report does not know which day it was).
+        history = [
+            (
+                {
+                    **manifest,
+                    "left_out_before": sum(
+                        1
+                        for m in left_out
+                        if (str(history[i - 1][0].get("started_at")) if i else "")
+                        < str(m.get("started_at"))
+                        < str(manifest.get("started_at"))
+                    ),
+                },
+                observations,
+            )
+            for i, (manifest, observations) in enumerate(history)
+        ]
+        if history and run is not None and run.get("run_id") not in kept:
+            run, products = history[-1]  # the latest run is left out: show the last one kept
+        elif excluded:
+            products = _eligible_catalog(db, products, excluded, covered)
+        label = _scope_label(scope, history) if scope else "Current stored catalog"
+        if left_out:
+            label += (
+                f" ({len(left_out)} incomplete run{'s' if len(left_out) != 1 else ''} left out:"
+                f" {coverage_gap(left_out[-1], require_pages)}"
+                f"{' and others' if len(left_out) > 1 else ''})"
+            )
+        snapshot = ReportSnapshot.from_products(products, run=run, history=history, scope=label)
     else:
         resolved = db.resolve_run_id(run_id)
+        manifest = db.get_run(resolved)
         snapshot = ReportSnapshot.from_products(
             db.get_run_products(resolved),
-            run=db.get_run(resolved),
-            scope=f"Collection run {resolved}",
+            run=manifest,
+            scope=_scope_label(scope, [(manifest or {}, [])])
+            if scope
+            else f"Collection run {resolved}",
             collection_label="Selected collection",
         )
     destination = dashboard_path or str(get_settings().dashboard_html_path)
@@ -164,6 +276,8 @@ def _persist_collection(
     if not gate["passed"]:
         run.degraded_reasons.extend(gate["reasons"])
 
+    for page in run.pages:
+        page.archived = archive_html
     for detail in run.detail_pages:
         detail.archived = archive_html
 
@@ -259,7 +373,7 @@ def scrape(
     source: SourceKind = typer.Option(
         SourceKind.oxylabs,
         "--source",
-        help="Source adapter: oxylabs, jsonld, or mock",
+        help="Source adapter: oxylabs (the sandbox), jsonld, itch (itch.io RSS feeds), or mock",
     ),
     recipe: Optional[Path] = typer.Option(
         None,
@@ -295,14 +409,44 @@ def scrape(
     """Collect product pages, check the result, save the run and build the report."""
     max_pages = None if all_pages else pages
     settings = get_settings()
-    target_url = url or settings.base_url
-    if stock_from_details and (
-        source == SourceKind.mock or not supports_detail_stock(_resolve_adapter(source, recipe))
-    ):
+    chosen = None if source == SourceKind.mock else _resolve_adapter(source, recipe)
+    target_url = url or getattr(chosen, "default_url", None) or settings.base_url
+    if stock_from_details and (chosen is None or not supports_detail_stock(chosen)):
         raise typer.BadParameter(
             "--stock-from-details needs a source with a detail-page parser (oxylabs)",
             param_hint="--stock-from-details",
         )
+    robots: Optional[RobotsPolicy] = None
+    robots_record: Dict[str, Any] = {"checked": False, "note": "RESPECT_ROBOTS=0"}
+    # One clock for every request this run sends to the site: robots.txt, listing pages
+    # (both transports in auto mode) and detail pages. --run-timeout counts from here, so it
+    # bounds the robots.txt request (and each of its redirects) too.
+    pacer = RequestPacer(delay)
+    run_deadline = time.monotonic() + run_timeout
+    if chosen is not None and settings.respect_robots:
+        robots = RobotsPolicy(settings.user_agent)
+        first_page = chosen.page_url(target_url, 1)
+        robots.pace(first_page, pacer, deadline=run_deadline)
+        decision = robots.check(first_page)
+        robots_record = {
+            "checked": True,
+            "url": decision.robots_url,
+            "note": decision.note,
+            "crawl_delay": decision.crawl_delay,
+        }
+        if not decision.allowed:
+            console.print(
+                f"[red]robots.txt forbids {first_page} for {settings.user_agent}[/red] "
+                f"({decision.note}; {decision.robots_url}). Nothing was collected."
+            )
+            raise typer.Exit(code=1)
+        if decision.crawl_delay is not None and decision.crawl_delay > delay:
+            console.print(
+                f"robots.txt asks for {decision.crawl_delay:g}s between requests; "
+                f"using that instead of --delay {delay:g}."
+            )
+            delay = decision.crawl_delay
+            pacer.raise_delay(delay)  # also counted from the robots.txt request
     db = DatabaseManager()
     scraper = None
     run = ScrapeRunResult(target_url, max_pages, scraper_type.value)
@@ -313,7 +457,7 @@ def scrape(
             market = MockMarket()
             run = market.collect_epoch(0)
         else:
-            adapter = _resolve_adapter(source, recipe)
+            adapter = chosen if chosen is not None else _resolve_adapter(source, recipe)
             progress = Progress(
                 SpinnerColumn(),
                 TextColumn("[progress.description]{task.description}"),
@@ -356,10 +500,12 @@ def scrape(
                     base_url=target_url,
                     adapter=adapter,
                     on_page=on_page,
+                    robots=robots,
+                    pacer=pacer,
                 )
                 scraper.page_budget = page_budget
                 scraper.run_timeout = run_timeout
-                scraper_deadline = time.monotonic() + run_timeout
+                scraper.run_deadline = run_deadline  # listing and detail pages share it
                 with progress:
                     run = scraper.scrape(max_pages=max_pages)
                     if stock_from_details and run.status not in ("failed", "cancelled"):
@@ -392,8 +538,10 @@ def scrape(
                             delay=delay,
                             timeout=scraper.timeout,
                             max_attempts=scraper.max_attempts,
-                            deadline=scraper_deadline,
+                            deadline=run_deadline,
                             on_detail=on_detail,
+                            robots=robots,
+                            pacer=pacer,  # the listing scraper's own: one clock per run
                         )
                         run.finished_at = utc_now()
             except KeyboardInterrupt:
@@ -405,6 +553,8 @@ def scrape(
                 run.errors.append(f"{type(exc).__name__}: {exc}")
                 run.finish("collector_error")
 
+        if source != SourceKind.mock:
+            run.configuration["robots_txt"] = robots_record
         _persist_collection(db, run, archive_html=archive_html)
         _publish_collection(db, run, export, dashboard, allow_partial)
     finally:
@@ -753,26 +903,39 @@ def doctor(
         checks.append(("Playwright Chromium", f"Unavailable ({type(exc).__name__})", "WARN"))
 
     if probe:
-        allowed, crawl_delay, note = check_robots_txt(settings.base_url)
+        # The probe is a request like any other: robots.txt decides, and page 1 is spaced
+        # after the robots.txt response (by the default --delay, or a longer Crawl-delay).
+        pacer = RequestPacer(1.0)
+        robots = RobotsPolicy(settings.user_agent)
+        robots.pace(settings.base_url, pacer)
+        decision = robots.check(settings.base_url)
         checks.append(
             (
                 "robots.txt",
-                f"allowed={allowed}, crawl_delay={crawl_delay} ({note})",
-                "OK" if allowed else "WARN",
+                f"allowed={decision.allowed}, crawl_delay={decision.crawl_delay} ({decision.note})",
+                "OK" if decision.allowed else "WARN",
             )
         )
-        scraper = StaticScraper(base_url=settings.base_url, delay=0)
-        try:
-            res = scraper.scrape(max_pages=1)
-            checks.append(
-                (
-                    "Page 1 Probe",
-                    f"status={res.status}, products={len(res.products)}, stop={res.stop_reason}",
-                    "OK" if res.status == "complete" else "WARN",
-                )
+        if not decision.allowed:
+            checks.append(("Page 1 Probe", "skipped: robots.txt forbids page 1", "WARN"))
+        else:
+            if decision.crawl_delay is not None:
+                pacer.raise_delay(decision.crawl_delay)
+            scraper = StaticScraper(
+                base_url=settings.base_url, delay=pacer.delay, robots=robots, pacer=pacer
             )
-        finally:
-            scraper.close()
+            try:
+                res = scraper.scrape(max_pages=1)
+                checks.append(
+                    (
+                        "Page 1 Probe",
+                        f"status={res.status}, products={len(res.products)}, "
+                        f"stop={res.stop_reason}",
+                        "OK" if res.status == "complete" else "WARN",
+                    )
+                )
+            finally:
+                scraper.close()
 
     tbl = Table(title="ScrapingStore Doctor")
     tbl.add_column("Check", style="cyan")
@@ -809,6 +972,26 @@ def generate_report(
     history_runs: int = typer.Option(
         12, min=1, max=50, help="Number of recent runs to show in the report"
     ),
+    scope: Optional[str] = typer.Option(
+        None,
+        "--scope",
+        help=(
+            "Label shown under the report title, e.g. 'itch.io top sellers, {first} to {last} "
+            "({runs} runs)'. {first}/{last} are the UTC dates of the first and last run shown."
+        ),
+    ),
+    output: Optional[Path] = typer.Option(
+        None, "--output", help="Write the report to this file (overrides --docs)."
+    ),
+    require_pages: int = typer.Option(
+        0,
+        "--require-pages",
+        min=0,
+        help=(
+            "Leave out of the history any run without products on each of pages 1..N "
+            "(runs that did not complete are always left out)."
+        ),
+    ),
     open_browser: bool = typer.Option(False, "--open", help="Open the report in your browser"),
 ):
     """Build the offline HTML report from saved data."""
@@ -817,8 +1000,16 @@ def generate_report(
     try:
         db.init_db()
         dashboard_path = str(settings.docs_dashboard_html_path) if docs else None
+        if output is not None:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            dashboard_path = str(output)
         out_dash = _generate_pipeline_dashboard(
-            db, dashboard_path, run_id, history_runs=history_runs
+            db,
+            dashboard_path,
+            run_id,
+            history_runs=history_runs,
+            scope=scope,
+            require_pages=require_pages,
         )
         if open_browser:
             webbrowser.open(Path(out_dash).resolve().as_uri())

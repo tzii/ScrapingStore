@@ -283,3 +283,365 @@ def test_empty_report_says_so(report_page, tmp_path):
     page.goto(render(tmp_path, ReportSnapshot.from_products([])))
     expect(page.get_by_text("No data yet.")).to_be_visible()
     expect(page.locator("#report")).to_be_hidden()
+
+
+def _history_snapshot(run_products, day0=8):
+    history = [
+        (
+            {
+                "run_id": f"run-{i}",
+                "started_at": f"2026-12-{day0 + i:02d}T07:00:00+00:00",
+                "status": "complete",
+            },
+            products,
+        )
+        for i, products in enumerate(run_products)
+    ]
+    return ReportSnapshot.from_products(
+        run_products[-1],
+        run=history[-1][0],
+        history=history,
+        generated_at=datetime(2026, 12, day0 + len(run_products), tzinfo=timezone.utc),
+    )
+
+
+def test_stock_nobody_observed_is_reported_as_unknown(report_page, tmp_path):
+    """Fifth review: a feed without stock (every value Unknown) read "36 products, 0 in
+    stock." and "0 of 36 in stock"."""
+    unknown = [item(str(i), 10 + i, "Unknown") for i in range(3)]
+    page = report_page
+    page.goto(render(tmp_path, ReportSnapshot.from_products(unknown), "one.html"))
+    expect(page.locator("#lede")).to_have_text("3 products, stock unknown.")
+    page.goto(render(tmp_path, _history_snapshot([unknown, unknown]), "two.html"))
+    expect(page.locator("#facts")).to_contain_text("3 products seen, stock unknown.")
+    expect(page.locator("#stock-title")).to_have_text("Stock unknown on 9 Dec")
+    some = [item("0", 10), item("1", 11, "Out of Stock"), item("2", 12, "Unknown")]
+    page.goto(render(tmp_path, _history_snapshot([some, some]), "some.html"))
+    expect(page.locator("#facts")).to_contain_text("3 products seen, 1 in stock (1 unknown).")
+    expect(page.locator("#stock-title")).to_have_text("1 of 3 in stock on 9 Dec (1 unknown)")
+
+
+def test_each_price_keeps_its_currency_and_same_currency_prices_are_compared(report_page, tmp_path):
+    """Fifth review: USD 19.99, EUR 18.99, EUR 15.99. The first tooltip said EUR 19.99 and
+    the headline said there were no changes, while the CLI reported a drop."""
+
+    def game(price, currency):
+        product = item("T", price)
+        product.currency = currency
+        return product
+
+    runs = [[game(19.99, "USD")], [game(18.99, "EUR")], [game(15.99, "EUR")]]
+    page = report_page
+    page.goto(render(tmp_path, _history_snapshot(runs)))
+    expect(page.locator("#lede")).to_contain_text("1 price dropped")
+    cell = page.locator("tr").filter(has_text="Product T").locator('td[data-i="0"]')
+    cell.dispatch_event("mousemove")
+    expect(page.locator("#tip")).to_contain_text("19.99 USD")
+    page.locator("tr").filter(has_text="Product T").locator('td[data-i="2"]').dispatch_event(
+        "mousemove"
+    )
+    expect(page.locator("#tip")).to_contain_text("Down €3.00 from")
+
+
+def test_the_price_index_starts_where_prices_can_first_be_compared(report_page, tmp_path):
+    """Sixth review: USD 19.99, EUR 18.99, EUR 15.99 read "1 price dropped" and "Prices
+    unchanged since 8 Dec": nothing links the USD run to the EUR runs, and the index fell
+    back to zero."""
+
+    def game(key, price, currency):
+        product = item(key, price)
+        product.currency = currency
+        return product
+
+    runs = [[game("T", 19.99, "USD")], [game("T", 18.99, "EUR")], [game("T", 15.99, "EUR")]]
+    page = report_page
+    page.goto(render(tmp_path, _history_snapshot(runs), "rebased.html"))
+    expect(page.locator("#lede")).to_contain_text("1 price dropped")
+    expect(page.locator("#index-title")).to_have_text("Prices down 15.8% since 9 Dec")
+    apart = [[game("A", 10, "EUR")], [game("B", 12, "EUR")]]  # no product in both runs
+    page.goto(render(tmp_path, _history_snapshot(apart), "apart.html"))
+    expect(page.locator("#index-title")).to_have_text("No prices to compare between runs")
+
+
+def test_an_unreadable_latest_price_keeps_the_earlier_currency(report_page, tmp_path):
+    def game(price, currency):
+        product = item("T", price)
+        product.currency = currency
+        return product
+
+    page = report_page
+    page.goto(render(tmp_path, _history_snapshot([[game(19.99, "USD")], [game(None, "JPY")]])))
+    page.get_by_label("Search products").fill("Product T")  # unchanged rows are hidden
+    page.locator("tr").filter(has_text="Product T").locator('td[data-i="0"]').dispatch_event(
+        "mousemove"
+    )
+    expect(page.locator("#tip")).to_contain_text("19.99 USD")
+
+
+# --- Seventh review: days the daily check rejects, an index that cannot reach the latest
+# run, and an unknown currency ---
+
+
+def _save_itch_day(db, pages, started, degraded=False):
+    from scrapingstore.ledger.database import HISTORY_VERSION
+    from scrapingstore.sources.itch import DEFAULT_FEED_URL, parse_feed
+    from scrapingstore.sources.results import ScrapeRunResult, clean_products
+
+    run = ScrapeRunResult(
+        DEFAULT_FEED_URL,
+        len(pages),
+        "static",
+        source_name="itch",
+        started_at=datetime.fromisoformat(started),
+    )
+    for number, raw in enumerate(pages, start=1):
+        url = DEFAULT_FEED_URL + (f"?page={number}" if number > 1 else "")
+        if raw is None:  # the page could not be fetched
+            from scrapingstore.sources.results import PageResult
+
+            run.pages.append(PageResult(number, url, errors=["HTTP 404"]))
+        else:
+            run.pages.append(parse_feed(raw, url, number))
+    if degraded:  # the quality gate failed
+        run.degraded_reasons.append("readable prices dropped")
+    run.finish("page_limit")
+    products = clean_products(run.products)
+    for product in products:
+        product.last_run_id = run.run_id
+    run.accepted_products = len(products)
+    db.save_collection(
+        products, {**run.manifest(), "history_version": HISTORY_VERSION}, raw_pages=run.raw_pages
+    )
+
+
+def test_a_day_the_daily_check_rejects_is_left_out_of_the_report(report_page, tmp_path, db_manager):
+    """Seventh review: a day whose page 2 was empty (the check rejected it), then a full day,
+    read "36 new products appeared"; after a failed day, "72 new"."""
+    import re
+
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+    from tests.test_itch_feed import FIXTURES
+
+    page_1 = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
+    page_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
+    empty_2 = re.sub(rb"<item>.*?</item>", b"", page_2, flags=re.S)
+    _save_itch_day(db_manager, [None, None], "2026-12-09T07:23:00+00:00")  # failed day
+    _save_itch_day(db_manager, [page_1, page_2], "2026-12-10T07:23:00+00:00")
+    _save_itch_day(db_manager, [page_1, empty_2], "2026-12-11T07:23:00+00:00")  # rejected
+    _save_itch_day(db_manager, [page_1, page_2], "2026-12-12T07:23:00+00:00")
+    _generate_pipeline_dashboard(
+        db_manager,
+        str(tmp_path / "daily.html"),
+        history_runs=30,
+        require_pages=2,
+        scope="itch.io top sellers, {first} to {last} ({runs} runs)",
+    )
+    page = report_page
+    page.goto("https://reports.test/daily.html")
+    expect(page.locator("body")).to_contain_text(
+        "itch.io top sellers, 2026-12-10 to 2026-12-12 (2 runs) "
+        "(1 incomplete run left out: page 2 has no products)"
+    )
+    expect(page.locator("#lede")).to_contain_text(
+        "No price or stock changes since 10 Dec (1 run left out)"
+    )
+    expect(page.locator("#lede")).not_to_contain_text("new")
+
+
+@pytest.mark.parametrize("day", ["degraded", "partial"])
+def test_a_day_left_out_takes_what_only_it_saw_with_it(report_page, tmp_path, db_manager, day):
+    """Eighth review: a degraded day (no readable prices, another game in DummyWar's place)
+    still counted, so the report read "1 wasn't seen"; a partial day (page 2 failed) was left
+    out, but the game only it saw was in the CSV at USD 2."""
+    import re
+
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+    from tests.test_itch_feed import FIXTURES
+
+    page_1 = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
+    page_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
+    other = page_1.replace(b"dummy-warfare", b"another-game").replace(b"DummyWar", b"Other game")
+    if day == "degraded":
+        middle = [re.sub(rb"<price>.*?</price>", b"", other), page_2]
+    else:
+        middle = [other, None]
+    _save_itch_day(db_manager, [page_1, page_2], "2026-12-10T07:23:00+00:00")
+    _save_itch_day(db_manager, middle, "2026-12-11T07:23:00+00:00", degraded=day == "degraded")
+    _save_itch_day(db_manager, [page_1, page_2], "2026-12-12T07:23:00+00:00")
+    _generate_pipeline_dashboard(
+        db_manager, str(tmp_path / "daily.html"), history_runs=30, require_pages=2
+    )
+    page = report_page
+    page.goto("https://reports.test/daily.html")
+    expect(page.locator("body")).to_contain_text(f"1 incomplete run left out: run {day}")
+    expect(page.locator("#lede")).to_contain_text("No price or stock changes since 10 Dec")
+    names = {row["name"] for row in download_rows(page)}
+    assert "DummyWar" in names and "Other game" not in names
+
+
+def test_a_day_left_out_long_ago_still_takes_what_only_it_saw(report_page, tmp_path, db_manager):
+    """Ninth review: with --history-runs 2, a partial day (another game in DummyWar's place,
+    page 2 failed) followed by four full days fell outside the runs read, so the game only it
+    saw was back in the CSV."""
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+    from tests.test_itch_feed import FIXTURES
+
+    page_1 = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
+    page_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
+    other = page_1.replace(b"dummy-warfare", b"another-game").replace(b"DummyWar", b"Other game")
+    _save_itch_day(db_manager, [page_1, page_2], "2026-12-06T07:23:00+00:00")
+    _save_itch_day(db_manager, [other, None], "2026-12-07T07:23:00+00:00")  # partial
+    for day in range(8, 12):
+        _save_itch_day(db_manager, [page_1, page_2], f"2026-12-{day:02d}T07:23:00+00:00")
+    _generate_pipeline_dashboard(
+        db_manager, str(tmp_path / "daily.html"), history_runs=2, require_pages=2
+    )
+    page = report_page
+    page.goto("https://reports.test/daily.html")
+    names = {row["name"] for row in download_rows(page)}
+    assert "DummyWar" in names and "Other game" not in names
+    expect(page.locator("body")).not_to_contain_text("left out")
+
+
+def _priced(amount: bytes) -> bytes:
+    """Feed page 1 with DummyWar (its first item) at this price."""
+    import re
+
+    from tests.test_itch_feed import FIXTURES
+
+    page_1 = (FIXTURES / "top-sellers-page-1.xml").read_bytes()
+    head, item_, tail = page_1.partition(b"</item>")
+    return (
+        re.sub(rb"<price>.*?</price>", b"<price>" + amount + b"</price>", head, count=1)
+        + item_
+        + tail
+    )
+
+
+def test_a_change_across_a_day_left_out_is_told_as_since_the_day_before(
+    report_page, tmp_path, db_manager
+):
+    """Eighth review: DummyWar cost USD 2, 1, 1 on 8-10 Dec, 9 Dec was rejected (page 2
+    empty), and the report said "On 10 Dec, 1 price dropped": it had dropped by 9 Dec.
+    Ninth review: the drop's filter still read "1 product whose price dropped on 10 Dec"."""
+    import re
+
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+    from tests.test_itch_feed import FIXTURES
+
+    page_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
+    empty_2 = re.sub(rb"<item>.*?</item>", b"", page_2, flags=re.S)
+    priced = _priced
+
+    _save_itch_day(db_manager, [priced(b"$2.00"), page_2], "2026-12-08T07:23:00+00:00")
+    _save_itch_day(db_manager, [priced(b"$1.00"), empty_2], "2026-12-09T07:23:00+00:00")
+    _save_itch_day(db_manager, [priced(b"$1.00"), page_2], "2026-12-10T07:23:00+00:00")
+    _generate_pipeline_dashboard(
+        db_manager, str(tmp_path / "daily.html"), history_runs=30, require_pages=2
+    )
+    page = report_page
+    page.goto("https://reports.test/daily.html")
+    expect(page.locator("#lede")).to_have_text(
+        "Since 8 Dec (1 run left out), \u25bc1 price dropped."
+    )
+    page.locator('#lede button[data-ev="drop"]').click()
+    expect(page.locator("#status")).to_contain_text(
+        "1 product whose price dropped since 8 Dec (1 run left out)"
+    )
+
+
+def test_a_product_missing_after_a_day_left_out_is_told_on_its_day(
+    report_page, tmp_path, db_manager
+):
+    """Tenth review: a game seen on 8 Dec and on 9 Dec (a day the check rejected), and not
+    on 10 Dec, read "1 product that wasn't seen since 8 Dec": it was seen on 9 Dec. A
+    change is still told since 8 Dec."""
+    import re
+
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+    from tests.test_itch_feed import FIXTURES
+
+    page_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
+    empty_2 = re.sub(rb"<item>.*?</item>", b"", page_2, flags=re.S)
+    first, second, *rest = _priced(b"$1.00").split(b"</item>")
+    without_second = b"</item>".join([first, *rest])  # the page's second game is gone
+    _save_itch_day(db_manager, [_priced(b"$2.00"), page_2], "2026-12-08T07:23:00+00:00")
+    _save_itch_day(db_manager, [_priced(b"$1.00"), empty_2], "2026-12-09T07:23:00+00:00")
+    _save_itch_day(db_manager, [without_second, page_2], "2026-12-10T07:23:00+00:00")
+    _generate_pipeline_dashboard(
+        db_manager, str(tmp_path / "daily.html"), history_runs=30, require_pages=2
+    )
+    page = report_page
+    page.goto("https://reports.test/daily.html")
+    expect(page.locator("#lede")).to_have_text(
+        "Since 8 Dec (1 run left out), \u25bc1 price dropped; on 10 Dec, 1 wasn't seen."
+    )
+    page.locator('#lede button[data-ev="unseen"]').click()
+    expect(page.locator("#status")).to_contain_text("1 product that wasn't seen on 10 Dec")
+    page.locator('#lede button[data-ev="drop"]').click()
+    expect(page.locator("#status")).to_contain_text(
+        "1 product whose price dropped since 8 Dec (1 run left out)"
+    )
+
+
+def test_a_change_hidden_by_an_unreadable_price_is_not_called_no_change(
+    report_page, tmp_path, db_manager
+):
+    """Ninth review: DummyWar at USD 2, unreadable, USD 1 (a day the check rejected), USD 1
+    read "No price or stock changes since 9 Dec": its price changed across the gap."""
+    import re
+
+    from scrapingstore.cli.app import _generate_pipeline_dashboard
+    from tests.test_itch_feed import FIXTURES
+
+    page_2 = (FIXTURES / "top-sellers-page-2.xml").read_bytes()
+    empty_2 = re.sub(rb"<item>.*?</item>", b"", page_2, flags=re.S)
+    _save_itch_day(db_manager, [_priced(b"$2.00"), page_2], "2026-12-08T07:23:00+00:00")
+    _save_itch_day(db_manager, [_priced(b""), page_2], "2026-12-09T07:23:00+00:00")
+    _save_itch_day(db_manager, [_priced(b"$1.00"), empty_2], "2026-12-10T07:23:00+00:00")
+    _save_itch_day(db_manager, [_priced(b"$1.00"), page_2], "2026-12-11T07:23:00+00:00")
+    _generate_pipeline_dashboard(
+        db_manager, str(tmp_path / "daily.html"), history_runs=30, require_pages=2
+    )
+    page = report_page
+    page.goto("https://reports.test/daily.html")
+    expect(page.locator("#lede")).to_have_text("No confirmed changes since 9 Dec (1 run left out).")
+
+
+def test_the_price_index_reaches_the_latest_run_when_it_can(report_page, tmp_path):
+    """Seventh review: two games unchanged in USD, then EUR 10 and 12, then EUR 5 and 6,
+    read "2 prices dropped" beside "Prices unchanged since 8 Dec" (the chain ended on 9 Dec)."""
+
+    def game(key, price, currency):
+        product = item(key, price)
+        product.currency = currency
+        return product
+
+    runs = [
+        [game("A", 10, "USD"), game("B", 12, "USD")],
+        [game("A", 10, "USD"), game("B", 12, "USD")],
+        [game("A", 10, "EUR"), game("B", 12, "EUR")],
+        [game("A", 5, "EUR"), game("B", 6, "EUR")],
+    ]
+    page = report_page
+    page.goto(render(tmp_path, _history_snapshot(runs), "latest.html"))
+    expect(page.locator("#lede")).to_contain_text("2 prices dropped")
+    expect(page.locator("#index-title")).to_have_text("Prices down 50.0% since 10 Dec")
+    cut_short = [[game("A", 10, "USD")], [game("A", 8, "USD")], [game("A", 5, "EUR")]]
+    page.goto(render(tmp_path, _history_snapshot(cut_short), "short.html"))
+    expect(page.locator("#index-title")).to_have_text(
+        "Prices down 20.0% from 8 Dec to 9 Dec (later runs share no comparable prices)"
+    )
+
+
+def test_an_unknown_currency_stays_unknown_in_the_csv(report_page, tmp_path):
+    """Seventh review: a feed price without its <currency> is saved with no currency and no
+    price; the report's CSV said EUR."""
+    unknown = item("U", None, "Unknown")
+    unknown.currency = ""
+    euro = item("E", 9.5)
+    page = report_page
+    page.goto(render(tmp_path, ReportSnapshot.from_products([unknown, euro]), "currency.html"))
+    rows = {row["name"]: row for row in download_rows(page)}
+    assert (rows["Product U"]["currency"], rows["Product U"]["price"]) == ("", "")
+    assert rows["Product E"]["currency"] == "EUR"
