@@ -159,7 +159,7 @@ def test_gap_changes_are_marked_and_explained(report_page, tmp_path):
     expect(page.locator("#tip")).to_contain_text("the run it changed in is unknown")
     notes = page.locator("#notes")
     expect(notes).to_contain_text("8 Sep run was degraded.")
-    expect(notes).to_contain_text("1 not seen since 8 Sep: Product G.")
+    expect(notes).to_contain_text("1 last seen on 8 Sep in the runs shown: Product G.")
     expect(page.locator("#legend")).to_contain_text("Changed, run unknown")
 
 
@@ -555,8 +555,9 @@ def test_a_product_missing_after_a_day_left_out_is_told_on_its_day(
 ):
     """Tenth review: a game seen on 8 Dec and on 9 Dec (a day the check rejected), and not
     on 10 Dec, read "1 product that wasn't seen since 8 Dec": it was seen on 9 Dec. A
-    change is still told since 8 Dec."""
+    change is still told since 8 Dec. Issue #18: the notes said "1 not seen since 8 Dec"."""
     import re
+    from xml.etree import ElementTree
 
     from scrapingstore.cli.app import _generate_pipeline_dashboard
     from tests.test_itch_feed import FIXTURES
@@ -571,11 +572,23 @@ def test_a_product_missing_after_a_day_left_out_is_told_on_its_day(
     _generate_pipeline_dashboard(
         db_manager, str(tmp_path / "daily.html"), history_runs=30, require_pages=2
     )
+    game = ElementTree.fromstring(_priced(b"$1.00")).findall(".//item")[1]
+    name = game.findtext("plainTitle")
+    seen_on = {
+        str(manifest["started_at"])[:10]
+        for manifest, observations in db_manager.get_multi_run_history(limit=5)
+        if any(observation.name == name for observation in observations)
+    }
+    assert seen_on == {"2026-12-08", "2026-12-09"}  # the run left out did see it
     page = report_page
     page.goto("https://reports.test/daily.html")
     expect(page.locator("#lede")).to_have_text(
         "Since 8 Dec (1 run left out), \u25bc1 price dropped; on 10 Dec, 1 wasn't seen."
     )
+    notes = page.locator("#notes")
+    expect(notes).to_contain_text(f"1 last seen on 8 Dec in the runs shown: {name}.")
+    expect(notes).not_to_contain_text("not seen since")
+    expect(page.locator("#grid tbody tr", has_text=name)).to_contain_text("last shown 8 Dec")
     page.locator('#lede button[data-ev="unseen"]').click()
     expect(page.locator("#status")).to_contain_text("1 product that wasn't seen on 10 Dec")
     page.locator('#lede button[data-ev="drop"]').click()
