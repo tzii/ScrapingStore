@@ -19,9 +19,10 @@ from scrapingstore.transport.collector import BaseScraper
 from scrapingstore.transport.rate_limit import (
     REDIRECT_STATUSES,
     TRANSIENT_STATUSES,
-    needs_backoff,
+    back_off,
     retry_after_seconds,
     retry_delay,
+    worth_retrying,
 )
 
 logger = get_logger(__name__)
@@ -71,9 +72,10 @@ class StaticScraper(BaseScraper):
                 if not self.remaining(deadline):
                     return run.finish("deadline")
                 blocked = self.listing_block(number, deadline)
-                if blocked:
-                    run.errors.append(blocked)
-                    return run.finish(self.blocked_reason(deadline))
+                if blocked is not None:
+                    stop_reason, error = blocked
+                    run.errors.append(error)
+                    return run.finish(stop_reason)
                 # Claim the page's first slot here, so a cancellation during the wait is not
                 # recorded as a request.
                 if not self.pacer.wait_sync(deadline):
@@ -120,21 +122,20 @@ class StaticScraper(BaseScraper):
                 return result
             retry_after = None
             started = time.perf_counter()
-            asked_for: Dict[str, Optional[str]] = {}
+            seen: Dict[str, Any] = {}  # the status and Retry-After, once the headers are in
 
-            def note_headers(
-                response: Any, asked_for: Dict[str, Optional[str]] = asked_for
-            ) -> None:
+            def note_headers(response: Any, seen: Dict[str, Any] = seen) -> None:
                 # A Retry-After holds back every later request to the site, whatever the
                 # status (a 3xx, a 507 or a 200 may carry one), retried or not, and even
                 # when the body that follows breaks off or arrives too slowly.
                 response_headers: Any = getattr(response, "headers", None)
-                asked_for["retry_after"] = (
+                seen["status"] = getattr(response, "status_code", None)
+                seen["retry_after"] = (
                     response_headers.get("Retry-After")
                     if hasattr(response_headers, "get")
                     else None
                 )
-                asked = retry_after_seconds(asked_for["retry_after"])
+                asked = retry_after_seconds(seen["retry_after"])
                 if asked is not None:
                     self.pacer.cool_down(asked)
 
@@ -153,11 +154,12 @@ class StaticScraper(BaseScraper):
                         allow_redirects=False,
                     )
                 finally:
+                    back_off(self.pacer, seen.get("status"), seen.get("retry_after"), attempt)
                     self.pacer.finished()
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
                 result.http_status = response.status_code
                 result.elapsed_ms = round(elapsed_ms, 2)
-                retry_after = asked_for.get("retry_after")
+                retry_after = seen.get("retry_after")
                 if 200 <= response.status_code < 300:
                     etag = (
                         response.headers.get("ETag")
@@ -184,12 +186,12 @@ class StaticScraper(BaseScraper):
                     return result
                 result.errors = [f"HTTP {response.status_code}"]
                 if response.status_code not in TRANSIENT_STATUSES:
-                    if needs_backoff(response.status_code):  # not retried, but the next page waits
-                        self.pacer.cool_down(retry_delay(attempt, retry_after))
                     return result
             except (requests.Timeout, requests.ConnectionError) as exc:
                 result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 result.errors = [f"{type(exc).__name__}: {exc}"]
+                if not worth_retrying(seen.get("status")):
+                    return result
             except Exception as exc:
                 result.elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 result.errors = [f"{type(exc).__name__}: {exc}"]

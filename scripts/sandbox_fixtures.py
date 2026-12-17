@@ -11,9 +11,9 @@ request starts), with the project's User-Agent. robots.txt is read first: a page
 stops the download, as does a robots.txt that cannot be read (only a 4xx other than 429 means
 there are no rules), and a longer Crawl-delay is used. A page that answers anything but 200
 stops the download, so nothing is sent after a 429 or a 5xx, and a Retry-After on any other
-response is waited out (one over MAX_WAIT seconds stops the download). Redirects are not
-followed: a page that moved stops the download, so every saved file is the response to the
-URL logged for it.
+response is waited out. A Crawl-delay or Retry-After over MAX_WAIT seconds stops the download.
+Redirects are not followed: a page that moved stops the download, so every saved file is the
+response to the URL logged for it.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from pathlib import Path
 BASE = "https://sandbox.oxylabs.io"
 LISTING_PAGES = (1, 2)
 MIN_INTERVAL = 1.5
-MAX_WAIT = 300.0  # a server asking for a longer pause than this stops the download
+MAX_WAIT = 300.0  # a site asking for a longer pause than this stops the download
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = REPO_ROOT / "tests" / "fixtures" / "oxylabs_sandbox"
 
@@ -72,6 +72,15 @@ class _CardLinks(HTMLParser):
             self.ids.append(match.group(1))
 
 
+def _seconds(text: str) -> float | None:
+    """A number of seconds (".35", "2.", "1e3" too), or None: a negative one or NaN is none."""
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
 def robots_rules(text: str, user_agent: str) -> tuple[list[tuple[bool, str]], float]:
     """The (allowed, pattern) rules and the Crawl-delay (0 if none) that apply to user_agent:
     those of every group naming its product token, else of every `*` group (RFC 9309 2.2.1)."""
@@ -99,8 +108,8 @@ def robots_rules(text: str, user_agent: str) -> tuple[list[tuple[bool, str]], fl
         if key != "crawl-delay":
             if value:  # an empty Disallow forbids nothing
                 rules.append((key == "allow", value))
-        elif re.fullmatch(r"\d+(\.\d+)?", value):
-            delay = max(delay, float(value))
+        else:
+            delay = max(delay, _seconds(value) or 0.0)
     return rules, delay
 
 
@@ -131,8 +140,8 @@ def robots_allow(rules: list[tuple[bool, str]], url: str) -> bool:
 def retry_after_seconds(header: str | None) -> float:
     """Seconds a Retry-After header asks for (a number or an HTTP date); 0 if none is readable."""
     text = (header or "").strip()
-    if re.fullmatch(r"\d+(\.\d+)?", text):
-        return float(text)
+    if (seconds := _seconds(text)) is not None:
+        return seconds
     try:
         at = parsedate_to_datetime(text)
     except (TypeError, ValueError, IndexError, OverflowError):
@@ -189,10 +198,15 @@ class Fetcher:
         origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(url))
         if origin not in self._rules:
             robots_url = f"{origin}/robots.txt"
-            status, _, body = self._send(robots_url)
+            status, headers, body = self._send(robots_url)
             if status != 200 and (status == 429 or not 400 <= status < 500):
                 raise SystemExit(f"{robots_url}: HTTP {status}; rules unknown, nothing fetched")
+            coding = (headers.get("Content-Encoding") or "identity").strip().lower()
+            if status == 200 and coding != "identity":  # never asked for: urllib does not decode it
+                raise SystemExit(f"{robots_url}: sent as {coding}; rules unknown, nothing fetched")
             rules, delay = robots_rules(body.decode("utf-8", errors="replace"), self.user_agent)
+            if delay > MAX_WAIT:
+                raise SystemExit(f"{robots_url}: asks for {delay:g} s between requests; stopped")
             self._rules[origin] = rules
             self.robots[origin] = {"url": robots_url, "status": status, "crawl_delay": delay}
             self.min_interval = max(self.min_interval, delay)

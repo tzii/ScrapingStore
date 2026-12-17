@@ -9,6 +9,7 @@ only the standard library, so a parser bug cannot leak into the expected values.
 from __future__ import annotations
 
 import ast
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -252,6 +253,27 @@ def test_the_fixture_download_stops_when_robots_txt_cannot_be_read(site, status)
     with pytest.raises(SystemExit, match=f"/robots.txt: HTTP {status}; rules unknown"):
         Fetcher(UA, min_interval=0).get(site.url("/page"))
     assert site.paths() == ["/robots.txt"]
+
+
+def test_the_fixture_download_stops_at_a_robots_txt_it_cannot_decode(site):
+    """Review of #26: gzipped rules forbidding /products read as no rules."""
+    rules = gzip.compress(b"User-agent: *\nDisallow: /page")
+    site.routes["/robots.txt"] = lambda path, count: (200, {"Content-Encoding": "gzip"}, rules)
+    with pytest.raises(SystemExit, match="/robots.txt: sent as gzip; rules unknown"):
+        Fetcher(UA, min_interval=0).get(site.url("/page"))
+    assert site.paths() == ["/robots.txt"]
+
+
+@pytest.mark.parametrize("value", ["1", "2.5", ".35", "2.", "0", "-1", "x", "nan", ""])
+def test_the_fixture_download_reads_a_crawl_delay_as_the_scraper_does(value):
+    text = f"User-agent: *\nCrawl-delay: {value}"
+    assert robots_rules(text, UA)[1] == (RobotsRules.parse(text, UA).crawl_delay or 0)
+
+
+def test_the_fixture_download_stops_at_a_very_long_crawl_delay(site):
+    site.routes["/robots.txt"] = _robots("User-agent: *", "Crawl-delay: 1e9")
+    with pytest.raises(SystemExit, match="asks for 1e\\+09 s between requests; stopped"):
+        Fetcher(UA, min_interval=0).get(site.url("/page"))
 
 
 def test_the_fixture_download_keeps_a_crawl_delay_and_a_retry_after(site):

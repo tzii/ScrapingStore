@@ -884,17 +884,27 @@ def test_other_statuses_need_no_backoff(status):
     assert not _rate_limit.needs_backoff(status)
 
 
-@pytest.mark.parametrize("retry_after", [{}, {"Retry-After": "soon"}], ids=["none", "unreadable"])
-def test_a_5xx_that_is_not_retried_still_holds_back_the_next_page(site, monkeypatch, retry_after):
+# No Retry-After that can be used, or a body that breaks off or is cut off after the headers.
+NO_USABLE_PAUSE = pytest.mark.parametrize(
+    "headers",
+    [{}, {"Retry-After": "soon"}, {"Retry-After": "-1"}, {SHORT: "8"}, {DRIP: "0.2"}],
+    ids=["none", "unreadable", "negative", "broken body", "slow body"],
+)
+
+
+@NO_USABLE_PAUSE
+def test_a_5xx_that_is_not_retried_still_holds_back_the_next_page(site, monkeypatch, headers):
     """A 507 was followed by the next page after `delay` alone, with no backoff."""
     monkeypatch.setenv("RETRY_BACKOFF", "0.6")
 
     def respond(path: str, count: int) -> Reply:
-        return (507, retry_after, b"full") if page_number(path) == 1 else listing(path, count)
+        return (507, headers, b"full") if page_number(path) == 1 else listing(path, count)
 
     site.routes["/products"] = respond
-    run = _static(site, delay=0, max_attempts=3).scrape(max_pages=2)
-    assert [(p.http_status, p.attempts) for p in run.pages] == [(507, 1), (200, 1)]
+    scraper = _static(site, delay=0, max_attempts=3)
+    scraper.timeout = 0.5
+    run = scraper.scrape(max_pages=2)
+    assert [p.attempts for p in run.pages] == [1, 1] and run.pages[1].http_status == 200
     assert site.paths() == ["/products", "/products?page=2"]  # 507 is not requested again
     assert site.gaps()[0] >= 0.6 - JITTER
 
@@ -906,15 +916,18 @@ def _detail_fetcher(site: LoopbackSite, **kwargs: Any) -> Any:
 
     session = requests.Session()
     session.trust_env = False
-    return HttpDetailFetcher(session, timeout=5, **kwargs)
+    return HttpDetailFetcher(session, **{"timeout": 5, **kwargs})
 
 
-def test_a_detail_page_5xx_that_is_not_retried_holds_back_the_next_product(site, monkeypatch):
+@NO_USABLE_PAUSE
+def test_a_detail_page_5xx_that_is_not_retried_holds_back_the_next_product(
+    site, monkeypatch, headers
+):
     monkeypatch.setenv("RETRY_BACKOFF", "0.6")
-    site.routes["/products/1"] = lambda path, count: (507, {}, b"full")
+    site.routes["/products/1"] = lambda path, count: (507, headers, b"full")
     site.routes["/products/2"] = lambda path, count: html("<h2>Two</h2>")
-    fetch = _detail_fetcher(site, delay=0)
-    assert fetch(site.url("/products/1")).errors == ["HTTP 507"]
+    fetch = _detail_fetcher(site, delay=0, timeout=0.5)
+    assert fetch(site.url("/products/1")).errors
     assert fetch(site.url("/products/2")).http_status == 200
     assert site.paths() == ["/products/1", "/products/2"]
     assert site.gaps()[0] >= 0.6 - JITTER
@@ -986,6 +999,93 @@ def test_a_direct_run_s_time_limit_bounds_robots_txt_and_is_not_held_against_the
     second = _static(site, delay=0, robots=policy).scrape(max_pages=1)
     assert second.status == "complete"
     assert site.paths() == ["/robots.txt", "/robots.txt", "/products"]
+
+
+@pytest.mark.parametrize("scraper_class", [StaticScraper, AutoScraper])
+def test_a_wait_longer_than_the_time_left_is_a_deadline_not_a_refusal(
+    site, real_robots, monkeypatch, scraper_class
+):
+    """Review of #26: robots.txt's redirect asked for 4 s with 2 s left, and the run ended as
+    "robots_disallowed", though the site had forbidden nothing."""
+    _no_proxy_sessions(monkeypatch)
+    site.routes["/robots.txt"] = lambda path, count: (
+        302,
+        {"Location": "/rules.txt", "Retry-After": "4"},
+        b"",
+    )
+    run = scraper_class(site.url("/products"), delay=0, robots=_robots(), run_timeout=2).scrape(1)
+    assert run.stop_reason == "deadline" and run.errors
+    assert site.paths() == ["/robots.txt"]
+
+
+def test_one_run_s_time_limit_does_not_outlive_it_at_a_redirect_s_target(site, real_robots):
+    """Review of #26: the first run was cut off while robots.txt, redirected to another
+    origin, arrived from there. That origin kept the expired limit, so the next run with the
+    same policy failed at once."""
+    for other in serve(LoopbackSite()):
+        rules_at = redirect(other.url("/rules.txt"))
+        site.routes["/robots.txt"] = lambda path, count, rules_at=rules_at: rules_at
+        site.routes["/products"] = listing
+        other.routes["/rules.txt"] = lambda path, count: (
+            200,
+            {DRIP: "0.1"} if count == 1 else {},
+            b"User-agent: *\nDisallow: /private",
+        )
+        policy = _robots()
+        cut_off = _static(site, delay=0, robots=policy, run_timeout=0.4).scrape(max_pages=1)
+        assert cut_off.stop_reason == "deadline"
+        assert _static(site, delay=0, robots=policy).scrape(max_pages=1).status == "complete"
+        assert other.paths() == ["/rules.txt", "/rules.txt"]
+
+
+def test_a_finished_run_s_time_limit_does_not_bound_a_later_check(site, real_robots):
+    import time
+
+    site.routes["/robots.txt"] = lambda path, count: (200, {}, b"User-agent: *\nDisallow: /p")
+    policy = _robots()
+    late = policy.check_paced(site.url("/q"), RequestPacer(0), deadline=time.monotonic() - 1)
+    assert not late.allowed and late.out_of_time and site.paths() == []
+    assert policy.check(site.url("/q")).allowed and not policy.check(site.url("/p")).allowed
+    assert site.paths() == ["/robots.txt"]
+
+
+def test_a_robots_redirect_s_5xx_holds_back_the_origin_it_went_to(site, real_robots, monkeypatch):
+    """Review of #26: another origin's robots.txt led to the site, which answered 507; the next
+    listing page followed after `delay` alone."""
+    import time
+
+    monkeypatch.setenv("RETRY_BACKOFF", "0.6")
+    for other in serve(LoopbackSite()):
+        other.routes["/robots.txt"] = lambda path, count: redirect(site.url("/rules.txt"))
+        site.routes["/rules.txt"] = lambda path, count: (507, {}, b"")
+        policy, pacer = _robots(), RequestPacer(0)
+        policy.pace(site.url("/products"), pacer)
+        assert not policy.check_paced(other.url("/a.js"), RequestPacer(0)).allowed
+        answered = site.arrivals[0].at
+        assert pacer.wait_sync() and time.monotonic() - answered >= 0.6 - JITTER
+
+
+def test_a_detail_page_out_of_time_for_robots_txt_failed_and_was_not_forbidden(
+    site, real_robots, monkeypatch
+):
+    """Review of #26: with 0.2 s left and a 0.3 s delay, robots.txt was never read, yet the
+    product's page counted as forbidden and the run as complete."""
+    import time
+
+    from scrapingstore.sources.oxylabs import OxylabsAdapter
+    from scrapingstore.sources.results import ScrapeRunResult
+    from scrapingstore.transport.details import collect_detail_stock
+
+    url = site.url("/products")
+    run = ScrapeRunResult(url, 1, "static")
+    run.pages.append(OxylabsAdapter().parse_page(listing("/products", 1)[2], url, 1))
+    run.finish("page_limit")
+    deadline = time.monotonic() + 0.2
+    collect_detail_stock(run, OxylabsAdapter(), delay=0.3, deadline=deadline, robots=_robots())
+    assert run.status == "partial" and site.paths() == []
+    assert [(d.status, d.errors) for d in run.detail_pages] == [
+        ("failed", ["run deadline exceeded"])
+    ]
 
 
 def test_a_page_robots_txt_forbids_is_still_reported_as_such(site, real_robots):

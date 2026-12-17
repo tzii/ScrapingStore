@@ -466,3 +466,11 @@ def test_a_browser_used_directly_keeps_the_crawl_delay(site):
     assert site.arrivals[0].at - asked_at[0] >= 0.4 - 0.03
     assert min(site.gaps()) >= 0.4 - 0.03
     assert run.configuration["delay"] == 0.4
+
+
+def test_a_browser_run_out_of_time_for_robots_txt_ends_as_deadline(site):
+    """Review of #26: it ended as "robots_disallowed", though the site had forbidden nothing."""
+    robots = RobotsPolicy(UA, fetch=lambda url, ua, timeout: (302, "/rules.txt", "9"))
+    scraper = BrowserScraper(site.url("/products"), delay=0, run_timeout=4, robots=robots)
+    run = scraper.scrape(1)
+    assert run.stop_reason == "deadline" and run.errors and site.paths() == []

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 from scrapingstore.config import get_settings
 from scrapingstore.sources.base import SourceAdapter, default_page_url
@@ -69,9 +69,11 @@ class BaseScraper(ABC):
             return None
         return self._refusal(url, self.robots.check(url))
 
-    def listing_block(self, number: int, deadline: float) -> Optional[str]:
-        """robots_block() for a listing page, as one of the run's requests: robots.txt shares
-        the run's pacer and deadline, and a longer Crawl-delay becomes the run's delay."""
+    def listing_block(self, number: int, deadline: float) -> Optional[Tuple[str, str]]:
+        """Why listing page `number` may not be requested, as (stop reason, error): robots.txt
+        forbids it, or the run's time limit passes before robots.txt can be read. None when it
+        may be. robots.txt is one of the run's requests: it shares the run's pacer and
+        deadline, and a longer Crawl-delay becomes the run's delay."""
         if self.robots is None:
             return None
         url = self.page_url(number)
@@ -80,12 +82,10 @@ class BaseScraper(ABC):
             self.delay = decision.crawl_delay
             if self.last_run is not None:
                 self.last_run.configuration["delay"] = self.delay
-        return self._refusal(url, decision)
-
-    def blocked_reason(self, deadline: float) -> str:
-        """Why a run stops at a page listing_block() refused: robots.txt, unless the run ran
-        out of time before robots.txt could be read."""
-        return "robots_disallowed" if self.remaining(deadline) else "deadline"
+        if decision.out_of_time:
+            return "deadline", f"{decision.robots_url}: {decision.note}"
+        refusal = self._refusal(url, decision)
+        return None if refusal is None else ("robots_disallowed", refusal)
 
     @staticmethod
     def _refusal(url: str, decision: RobotsDecision) -> Optional[str]:
