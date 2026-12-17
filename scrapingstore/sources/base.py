@@ -141,71 +141,14 @@ _RESTOCK_ALERT = re.compile(
     r"(?:(?:it|this(?:\s+item)?)\s+is\s+|it['\u2019]s\s+)?"
     r"(?:back\s+in[\s-]?stock|in[\s-]?stock|available(?:\s+again)?|restocked)"
 )
-# A count of what is left: a quantity, then at most two words, then "left" or "remaining":
-# "Only 0 left", "Only zero left", "None left", "No more units left", "0 products
-# remaining". Not "the image on the left" (no quantity), "2 days remaining to order" or
-# "5 h remaining" (a span of time), or "image 2 on the left" and "picture 2 at top left" (a
-# direction: "left" right after "the", "on", "to" or another word that can only lead to a
-# direction, or after one of those and a position such as "top"). A word that may name the
-# product ("tank top left", "red bottom left") keeps the count, so the text is Unknown
-# rather than read one way. An image's number followed by a direction ("image 2 is top
-# left", "photo 3 upper left") is taken out first (_IMAGE_DIRECTION).
-_TIME_WORD = (
-    r"(?:days?|d|hours?|hrs?|h|minutes?|mins?|seconds?|secs?|weeks?|wks?|months?|mos?"
-    r"|years?|yrs?|nights?)"
-)
-_DIRECTION_WORD = r"(?:the|your|my|our|their|his|her|its|to|on|at|far)"
-_POSITION_WORD = r"(?:top|bottom|upper|lower|middle|center|centre|far)"
-_WORD = rf"(?!{_TIME_WORD}\b)[a-z]+\s+"
-_QUANTITY_LEFT = (
-    r"\b(?:\d+|oddnumber|zero|none|no|nothing|one|two|three|four|five|six|seven|eight|nine"
-    rf"|ten|few|several|some|any)\s+(?:(?:{_WORD}){{0,2}}remaining"
-    rf"|(?:(?!{_DIRECTION_WORD}\s+{_POSITION_WORD}\b)(?:{_WORD})?(?!{_DIRECTION_WORD}\b){_WORD})?"
-    r"left)\b"
-)
-# An image's number and the direction after it: "image 2 is top left", "photo #3 upper
-# left", "fig. 3 on the left", "picture # 2 is at the bottom left". It says where to look,
-# not how many are left, so it is taken out before stock is read. A direction needs a word
-# that leads to one ("on", "the", "top" ...), or "is left" and a layout word after a space
-# or a hyphen ("image 2 is left of center", "is left-aligned", "is left hand side"): "frame
-# 0 units left", "photo 3 left", "frames 0 are left", "3 are left over" and "0 are
-# left-all gone" stay counts, and so does any text in doubt (a word not listed, a
-# typographic hyphen): unknown stock is safer than wrong stock. Spaces here
-# never cross a line, which ends a sentence. Each run of spaces before the number, right
-# after it and after "is" is read once and never given back (a lookahead and a
-# backreference make it atomic, as Python 3.10's re has no possessive quantifier): what
-# follows it is never a space, so no match is lost.
-_GAP = r"[^\S\n]"
-# "3 are left-most have sold" is a count.
-_LAYOUT_WORD = (
-    r"(?:of|aligned|justified|hand|handed|side"
-    rf"|most(?!{_GAP}+(?:have|has|had|are|is|was|were|will|sold|gone)\b))"
-)
-# Layout only after a hyphen ("left-facing"): "3 are left facing the wall" is a count. "top"
-# and its like must end the phrase: "0 are left-top quality" and "left-top-quality" are counts.
-_LAYOUT_COMPOUND = (
-    r"(?:align|justify|center|centre|centered|centred|facing|leaning|pointing|oriented|sided"
-    rf"|tilted|slanted|bound|to[-\u2010]right|(?:top|bottom|front|rear)(?!{_GAP}*[-\u2010\w]))"
-)
-
-
-def _spaces(name: str) -> str:
-    return rf"(?=(?P<{name}>{_GAP}*))(?P={name})"
-
-
-_IMAGE_DIRECTION = re.compile(
-    r"\b(?:image|photo|photograph|picture|pic|figure|fig|slide|thumbnail|view|video|frame"
-    rf"|illustration|diagram)s?\.?{_spaces('a')}(?:#{_spaces('b')})?(?:\d+|one|two|three"
-    rf"|four|five|six|seven|eight|nine|ten){_GAP}{_spaces('c')}"
-    rf"(?=(?:is|are){_GAP}{_spaces('d')}(?:(?:in|{_DIRECTION_WORD}|{_POSITION_WORD})\b"
-    rf"|left(?:-{_LAYOUT_COMPOUND}|(?:-|{_GAP}{_spaces('e')}){_LAYOUT_WORD})\b)"
-    rf"|(?:in|{_DIRECTION_WORD}|{_POSITION_WORD})\b)"
-    rf"(?:(?:is|are){_GAP}{_spaces('f')})?(?:(?:on|at|to|in){_GAP}+)?"
-    rf"(?:(?:the|your|my|our|their|his|her|its){_GAP}+)?(?:{_POSITION_WORD}{_GAP}+)?left\b"
-)
 # Words that make a sentence about stock. One that is none of the forms above is unclear.
+# That includes every other sentence with "left" or "remain": "None left", "0 are left" and
+# "2 more tank tops remaining" count stock, "See image 2 on the left" and "2 days remaining to
+# order" do not, and telling them apart by their words never worked for long. The text comes
+# from a stock field, so a sentence like that is rare, and unknown stock is safer than wrong
+# stock.
 _STOCK_WORDS = re.compile(
-    rf"stock|sold[\s-]?out|availab|pre-?order|back-?order|notify|{_QUANTITY_LEFT}"
+    r"stock|sold[\s-]?out|availab|pre-?order|back-?order|notify|\bleft|\bremain"
 )
 # A number with a sign, or with points or commas before a digit ("-1", "+3", ".5", "0.5",
 # "-.5", "1,000", "0..5"), is no count of what is in stock. Each is read as the word
@@ -252,17 +195,15 @@ def availability_signal(text: str) -> Tuple[str, Optional[str]]:
     stock", "Sold out", "Not in stock", or the schema.org values InStock, OutOfStock and
     SoldOut. A sentence that talks about stock in any other way ("In stock soon", "Back in
     stock Monday", "May be in stock", "Notify me if out of stock", "No longer out of
-    stock", "Out of stock?", "0 in stock", "Only 0 left", "-1 in stock", ".5 in stock",
-    "Only zero left") makes the whole text Unknown, as do statements that disagree. Text is read in its plain
-    form: fullwidth or other script digits and punctuation count as their ASCII forms.
-    Purchase buttons
-    ("Add to Basket") are not evidence of stock: stores show them on every card, in stock or
-    not, so they are left out. "Notify me when back in stock" supports an out-of-stock
-    statement and contradicts an in-stock one.
+    stock", "Out of stock?", "0 in stock", "Only 0 left", "-1 in stock", ".5 in stock") makes
+    the whole text Unknown, as do statements that disagree and any other sentence with "left"
+    or "remaining", whatever it means there ("None left", "See image on the left"). Text is
+    read in its plain form: fullwidth or other script digits and punctuation count as their
+    ASCII forms. Purchase buttons ("Add to Basket") are not evidence of stock: stores show
+    them on every card, in stock or not, so they are left out. "Notify me when back in stock"
+    supports an out-of-stock statement and contradicts an in-stock one.
     """
     lower = PURCHASE_PHRASE.sub(".", _SCHEMA_URL.sub("", _plain_text(text).casefold()))
-    if "left" in lower:  # an image direction ends in "left"; most texts have none
-        lower = _IMAGE_DIRECTION.sub(" image ", lower)
     lower = _ODD_NUMBER.sub(" oddnumber ", lower)
     found: set[str] = set()
     unclear = False
