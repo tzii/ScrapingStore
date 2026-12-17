@@ -86,6 +86,12 @@ class ArchiveTransport:
             replayed.pages.append(page)
 
         if blobs_found == 0:
+            corrupt = [e for page in replayed.pages for e in page.errors if "raw_blob_corrupt" in e]
+            if corrupt:
+                raise RawBlobMismatch(
+                    f"Collection run {run_id!r} has no readable archived page to reparse: "
+                    f"{corrupt[0]}"
+                )
             raise ValueError(f"Collection run {run_id!r} has no archived raw HTML blobs to reparse")
 
         replayed.finish(str(manifest.get("stop_reason", "source_end")))

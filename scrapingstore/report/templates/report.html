@@ -990,8 +990,8 @@ footer .linkbtn:hover { color: var(--ink); }
   function rowHtml(row) {
     var note = '';
     if (multi && row.comparable && row.first === L) note = 'new';
-    else if (multi && row.last != null && row.last < L) note = 'last seen ' + dateShort(runs[row.last].started_at);
-    else if (row.last == null) note = row.lastSeen ? 'last seen ' + dateShort(row.lastSeen) : 'not in these runs';
+    else if (multi && row.last != null && row.last < L) note = 'seen ' + dateShort(runs[row.last].started_at);  // not "last seen": a run left out may have seen it later
+    else if (row.last == null) note = row.lastSeen ? 'seen ' + dateShort(row.lastSeen) : 'not in these runs';
     var name = isHttp(row.url)
       ? '<a href="' + esc(row.url) + '" target="_blank" rel="noopener noreferrer">' + esc(row.name) + '</a>'
       : '<span>' + esc(row.name) + '</span>';
@@ -1573,7 +1573,7 @@ footer .linkbtn:hover { color: var(--ink); }
       Object.keys(byRun).sort(function (a, b) { return b - a; }).forEach(function (i) {
         var names = byRun[i].slice(0, 6).map(esc);
         if (byRun[i].length > 6) names.push((byRun[i].length - 6) + ' more');
-        items.push('<li><strong>' + byRun[i].length + ' not seen since ' + esc(dateShort(runs[i].started_at)) + ':</strong> ' + joinAnd(names) + '.</li>');
+        items.push('<li><strong>' + byRun[i].length + ' last seen on ' + esc(dateShort(runs[i].started_at)) + ' in the runs shown:</strong> ' + joinAnd(names) + '.</li>');
       });
     }
     var weak = rows.filter(function (r) { return !r.comparable; }).length;

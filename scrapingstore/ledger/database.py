@@ -10,7 +10,7 @@ import json
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from sqlalchemy import Connection, inspect, text
 from sqlalchemy.dialects.sqlite import insert
@@ -89,9 +89,11 @@ class RawBlobMismatch(ValueError):
     """Stored raw HTML whose bytes no longer have the digest it is stored under."""
 
 
-def _decompress(content_gz: Optional[bytes]) -> Optional[bytes]:
+def _decompress(content_gz: object) -> Optional[bytes]:
+    """The archived bytes, or None when they cannot be read. SQLite keeps whatever a damaged
+    row holds, so the stored value may be text or a number instead of gzipped bytes."""
     try:
-        return gzip.decompress(content_gz) if content_gz is not None else None
+        return gzip.decompress(content_gz) if isinstance(content_gz, bytes) else None
     except (OSError, EOFError, zlib.error):
         return None
 
@@ -295,6 +297,57 @@ class DatabaseManager:
         if self.engine.dialect.name == "sqlite":
             connection.exec_driver_sql("BEGIN IMMEDIATE")
 
+    @staticmethod
+    def _store_blobs(
+        connection: Connection, referenced: Set[str], given: Mapping[str, Tuple[bytes, int]]
+    ) -> None:
+        """Store `given` ({SHA-256: (gzip, length)}) and make sure every referenced page is
+        archived. Raises RawBlobMismatch when stored bytes no longer match their digest and
+        the real ones were not given, and ValueError when a page is not stored at all.
+
+        A blob already stored under a digest is reused only if its bytes still have that
+        digest: valid gzip of other content must not stand in for this page."""
+        blob_table = _table(RawPageBlob)
+        not_given = referenced - set(given)
+        stored: Dict[str, Optional[bytes]] = {
+            row[0]: row[1]
+            for row in connection.execute(
+                select(blob_table.c.sha256, blob_table.c.content_gz).where(
+                    blob_table.c.sha256.in_(not_given | set(given))
+                )
+            )
+        }
+        missing = sorted(not_given - set(stored))
+        if missing:
+            raise ValueError(
+                f"the manifest refers to {len(missing)} raw page(s) that are not archived "
+                f"(first: {missing[0][:12]})"
+            )
+        corrupt = sorted(sha for sha in not_given if not _blob_matches(sha, stored[sha]))
+        if corrupt:
+            raise RawBlobMismatch(
+                f"the manifest refers to {len(corrupt)} archived raw page(s) whose bytes "
+                f"no longer match their checksum (first: {corrupt[0][:12]})"
+            )
+
+        for sha, (gz_bytes, raw_len) in given.items():
+            if sha in stored:
+                if not _blob_matches(sha, stored[sha]):  # repair it with the real bytes
+                    connection.execute(
+                        blob_table.update()
+                        .where(blob_table.c.sha256 == sha)
+                        .values(content_gz=gz_bytes, byte_length=raw_len)
+                    )
+                continue
+            stmt = insert(RawPageBlob).values(
+                sha256=sha,
+                content_gz=gz_bytes,
+                byte_length=raw_len,
+                created_at=as_utc(datetime.now(timezone.utc)),
+            )
+            stmt = stmt.on_conflict_do_nothing(index_elements=["sha256"])
+            connection.execute(stmt)
+
     def save_collection(
         self,
         products: List[Product],
@@ -309,6 +362,10 @@ class DatabaseManager:
         refers to them by SHA-256. Given as {detail page URL: HTML}, each page's entry must
         name exactly that HTML. Every checksum in the manifest must agree with the others
         and with the bytes given, or nothing is saved.
+
+        Saving a run that is already saved changes nothing, but its archived pages are
+        checked first: damaged ones are repaired when the real bytes are given, and
+        otherwise raise RawBlobMismatch.
         """
         version = manifest.get("history_version", HISTORY_VERSION)
         if type(version) is not int or version != HISTORY_VERSION:
@@ -432,12 +489,10 @@ class DatabaseManager:
             for entry in detail_entries
             if isinstance(entry, dict) and entry.get("raw_blob_sha256")
         }
-        unstored = referenced - set(blobs_to_store)
 
         run_table = _table(CollectionRun)
         observation_table = _table(ProductObservation)
         page_table = _table(PageRecord)
-        blob_table = _table(RawPageBlob)
 
         with self.engine.begin() as connection:
             self._lock_collection_write(connection)
@@ -473,6 +528,13 @@ class DatabaseManager:
                     or [dict(row) for row in saved_observations] != expected_core
                 ):
                     raise ValueError(f"Collection run {record.id!r} is immutable")
+                # "Already saved" must also hold for its pages: checked, and repaired when
+                # this call brings the real bytes. Nothing the run does not name is added.
+                self._store_blobs(
+                    connection,
+                    referenced,
+                    {sha: blob for sha, blob in blobs_to_store.items() if sha in referenced},
+                )
                 return
 
             if "products_accepted" in manifest and (
@@ -481,47 +543,7 @@ class DatabaseManager:
             ):
                 raise ValueError("products_accepted must equal the number of archived observations")
 
-            # A blob already stored under a digest is reused only if its bytes still have
-            # that digest: valid gzip of other content must not stand in for this page.
-            stored: Dict[str, Optional[bytes]] = {
-                row[0]: row[1]
-                for row in connection.execute(
-                    select(blob_table.c.sha256, blob_table.c.content_gz).where(
-                        blob_table.c.sha256.in_(unstored | set(blobs_to_store))
-                    )
-                )
-            }
-            missing = sorted(unstored - set(stored))
-            if missing:
-                raise ValueError(
-                    f"the manifest refers to {len(missing)} raw page(s) that are not archived "
-                    f"(first: {missing[0][:12]})"
-                )
-            corrupt = sorted(sha for sha in unstored if not _blob_matches(sha, stored[sha]))
-            if corrupt:
-                raise ValueError(
-                    f"the manifest refers to {len(corrupt)} archived raw page(s) whose bytes "
-                    f"no longer match their checksum (first: {corrupt[0][:12]})"
-                )
-
-            for sha, (gz_bytes, raw_len) in blobs_to_store.items():
-                if sha in stored:
-                    if not _blob_matches(sha, stored[sha]):  # repair it with the real bytes
-                        connection.execute(
-                            blob_table.update()
-                            .where(blob_table.c.sha256 == sha)
-                            .values(content_gz=gz_bytes, byte_length=raw_len)
-                        )
-                    continue
-                stmt = insert(RawPageBlob).values(
-                    sha256=sha,
-                    content_gz=gz_bytes,
-                    byte_length=raw_len,
-                    created_at=as_utc(datetime.now(timezone.utc)),
-                )
-                stmt = stmt.on_conflict_do_nothing(index_elements=["sha256"])
-                connection.execute(stmt)
-
+            self._store_blobs(connection, referenced, blobs_to_store)
             connection.execute(run_table.insert(), record.model_dump())
             self._upsert_products(connection, products)
             if observations:
