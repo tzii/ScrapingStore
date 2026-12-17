@@ -209,6 +209,7 @@ def test_price_contract(raw, expected, status):
         ("In stock. Image 2 is left-facing.", "In Stock"),
         ("Out of stock. Picture #2 is left-centered.", "Out of Stock"),
         ("In stock. Image 2 is left-to-right.", "In Stock"),
+        ("In stock. Image 2 is left-to\u2010right.", "In Stock"),
         ("Out of stock. Image 2 is left-bottom.", "Out of Stock"),
         ("In stock. Of the original frames 3 are left facing the wall.", "Unknown"),
         ("In stock. Of the original frames 0 are left-top quality!", "Unknown"),

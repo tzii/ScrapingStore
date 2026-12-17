@@ -185,7 +185,7 @@ _LAYOUT_WORD = (
 # and its like must end the phrase: "0 are left-top quality" and "left-top-quality" are counts.
 _LAYOUT_COMPOUND = (
     r"(?:align|justify|center|centre|centered|centred|facing|leaning|pointing|oriented|sided"
-    rf"|tilted|slanted|bound|to-right|(?:top|bottom|front|rear)(?!{_GAP}*[-\u2010\w]))"
+    rf"|tilted|slanted|bound|to[-\u2010]right|(?:top|bottom|front|rear)(?!{_GAP}*[-\u2010\w]))"
 )
 
 
