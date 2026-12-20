@@ -1,6 +1,6 @@
 {
-  "run_id": "eea4f2df-9f5b-4bb4-9cae-3caeea3c5e2f",
-  "started_at": "2026-12-19 13:18:56.695761",
+  "run_id": "648e376e-d412-47c3-93bc-a0a79c991855",
+  "started_at": "2026-12-20 13:28:02.831749",
   "status": "complete",
   "pages": [
     {
@@ -8,7 +8,7 @@
       "url": "https://itch.io/games/top-sellers.xml",
       "status": "success",
       "http_status": 200,
-      "sha256": "af558104cfbe8e068a10593d3ddf112927b24d4ec7210ba29a1f2f603b3b1ed1",
+      "sha256": "8da359f3d16ef3c265d57fe2f7efb4439083fa72e9bca9e1e473b1d5d8e72f6a",
       "file": "top-sellers-page-1.xml"
     },
     {
@@ -16,7 +16,7 @@
       "url": "https://itch.io/games/top-sellers.xml?page=2",
       "status": "success",
       "http_status": 200,
-      "sha256": "91d94b39249ac78e31fdfccf578e047c8675f1615caa25d8fe48567eb397a27b",
+      "sha256": "8c518d8c4bb4b4d355049ecd36e3dc996aa0c0fe4a3aa6e17d1cd40553ec1764",
       "file": "top-sellers-page-2.xml"
     }
   ]
