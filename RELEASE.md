@@ -1,29 +1,28 @@
-# ScrapingStore 3.1.0
+# ScrapingStore 3.1.1
 
-ScrapingStore 3.1.0 fixes wrong stock values saved by 3.0.0, adds an itch.io source, enforces robots.txt, and corrects how the report compares runs.
+ScrapingStore 3.1.1 fixes `reparse --apply`, which saved a corrected run but could leave the old values in the catalog, `export` and the report.
 
-## Upgrade if you use stock data
+## What was wrong
 
-3.0.0 read the "Add to Basket" button as "In Stock". The sandbox shows that button on every product, so every listed product was saved as in stock: 32 of the 64 on pages 1-2 were wrong. 3.1.0 never reads stock from button text. A listing card that doesn't state its stock is saved as `Unknown`, and `scrape --stock-from-details` reads the stock from each product's own page.
+- **Catalog and `export`** kept the old values until the next collection, because the corrected products were stamped slightly earlier than the originals.
+- **`@latest`, `diff` and the report** could use the old run, because both runs start at the same time and their order fell to their random IDs.
 
-## Migration and compatibility
+A corrected run now replaces the values read from the same run and counts as newer than it. Products a later run has seen keep that run's values.
 
-- **Existing databases** open as they are, and the new `categories` column is added automatically. Back up the database first.
-- **Runs saved by 3.0.0 keep their old stock values.** `scrapingstore smells` warns about stock taken from button text, and `scrapingstore reparse <run>` shows what the current parser reads from the archived pages. Collect again to correct them: in 3.1.0, `reparse <run> --apply` saves a corrected run, but `export` keeps the old values until the next collection, and the report may too.
-- **The first run after upgrading** shows stock going from In Stock to Unknown and fuller category lists. That is the correction, not a change in the store.
-- **robots.txt is now enforced.** `scrape` stops before saving anything when robots.txt forbids page 1 or can't be read because of a server error.
-- **Python 3.10+**, as before. `idna` is a new declared dependency.
+## Upgrading
+
+- **From 3.1.0:** no database changes. If you used `reparse --apply` and haven't collected since, run it again on the same run to correct the catalog and `export`.
+- **From 3.0.0:** back up your database first; the new `categories` column is added automatically. 3.0.0 saved listed products as In Stock because of their "Add to Basket" button. Collect again, or run `scrapingstore reparse <run> --apply`, to replace those values with `Unknown`; `scrape --stock-from-details` reads the real stock. The first comparison then shows stock going from In Stock to Unknown, which is the correction, not a change in the store. robots.txt is also enforced since 3.1.0.
 
 ## Validation
 
-- Full test suite, including the Chromium report tests (`pytest --run-browser`: 779 tests).
+- Full test suite, including the Chromium report tests (`pytest --run-browser`: 783 tests).
 - Static checks: `ruff check`, `ruff format --check` and `mypy scrapingstore`.
 - CI builds the wheel and installs it into clean environments on Linux and Windows (Python 3.10 and 3.13).
-- Upgrade check: a database saved by the published 3.0.0 wheel was opened, compared, reparsed and added to with 3.1.0.
-- Daily collection since 17 December 2026: every itch.io run matches its archived RSS, and the sandbox control shows no changes.
+- Upgrade check: databases saved by the published 3.0.0 and 3.1.0 wheels were corrected with `reparse --apply`.
 
 ## Rollout
 
 1. Merge the release pull request once all CI checks pass, including the clean wheel install matrix.
-2. Tag `v3.1.0` on the merge commit and publish it on GitHub Releases with the wheel and source archive (`python -m build`).
+2. Tag `v3.1.1` on the merge commit and publish it on GitHub Releases with the wheel and source archive (`python -m build`).
 3. Install the published wheel in a clean environment and run `scripts/wheel_smoke.py`.

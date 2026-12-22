@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.9+-3776AB?style=flat&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
-![Version](https://img.shields.io/badge/Version-3.1.0-d4a843)
+![Version](https://img.shields.io/badge/Version-3.1.1-d4a843)
 
 **Collect product prices and stock from online stores, keep every run, and see what changed.**
 
@@ -119,7 +119,7 @@ flowchart TD
 
 - **[How ScrapingStore handles uncertain data (`docs/CONCEPTS.md`)](docs/CONCEPTS.md)**: unknown prices, unseen products, quality gates, data checks and reparsing.
 - **[Reference (`docs/REFERENCE.md`)](docs/REFERENCE.md)**: commands, environment variables, TOML recipes, Docker and tests.
-- **[Changelog (`CHANGELOG.md`)](CHANGELOG.md)**: release history from 1.0.0 to 3.1.0.
+- **[Changelog (`CHANGELOG.md`)](CHANGELOG.md)**: release history from 1.0.0 to 3.1.1.
 
 ---
 
