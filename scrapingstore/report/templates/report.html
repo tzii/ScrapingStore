@@ -452,6 +452,10 @@ table.grid {
   color: var(--ink); font-weight: 620;
   box-shadow: inset 0 -2px 0 var(--ink);
 }
+.grid th .at {
+  display: block; font-size: 12px; font-weight: 450; color: var(--ink-2);
+  margin-top: 1px;
+}
 .grid th .sub {
   display: block; font-size: 11.5px; font-weight: 450; color: var(--ink-2);
   margin-top: 2px;
@@ -466,6 +470,8 @@ table.grid {
   background: var(--bg);
   background: color-mix(in srgb, var(--bg) 93%, transparent);
 }
+/* Run headings scroll underneath it. */
+.tablewrap.scroll th.name { background: var(--bg); }
 .grid th.chg, .grid td.chg { text-align: right; padding-right: 4px; }
 .grid td {
   padding: 0; height: 36px;
@@ -826,11 +832,10 @@ footer .linkbtn:hover { color: var(--ink); }
   })();
   var pricedNow = seenNow.filter(function (r) { return r.lastPrice != null && r.currency === mainCurrency; });
   var gapTotal = rows.reduce(function (n, r) { return n + r.gaps; }, 0);
-  var runLabels = (function () {
-    var labels = runs.map(function (r) { return dateShort(r.started_at); });
-    var dupes = labels.some(function (l, i) { return labels.indexOf(l) !== i; });
-    return dupes ? runs.map(function (r) { return dateShort(r.started_at) + ' ' + timeShort(r.started_at); }) : labels;
-  })();
+  var runDays = runs.map(function (r) { return dateShort(r.started_at); });
+  // Two runs on one day are told apart by their time.
+  var showTimes = runDays.some(function (l, i) { return runDays.indexOf(l) !== i; });
+  var runLabels = runs.map(function (r, i) { return showTimes ? runDays[i] + ' ' + timeShort(r.started_at) : runDays[i]; });
   // When the latest run's changes happened. With runs left out just before it, they are
   // changes since the run before it, on a day the report cannot name.
   var skippedBeforeLatest = L > 0 ? runs[L].left_out_before || 0 : 0;
@@ -958,7 +963,8 @@ footer .linkbtn:hover { color: var(--ink); }
       var sub = '';
       if (r.status === 'degraded') sub = '<span class="sub">' + readablePct(r) + '% read</span>';
       else if (r.status === 'partial' || r.status === 'failed') sub = '<span class="sub">' + esc(r.status) + '</span>';
-      return '<th class="' + (i === L ? 'latest' : '') + '" data-run="' + i + '">' + esc(runLabels[i]) + sub + '</th>';
+      return '<th class="' + (i === L ? 'latest' : '') + '" data-run="' + i + '">' + esc(runDays[i]) +
+        (showTimes ? ' <span class="at">' + esc(timeShort(r.started_at)) + '</span>' : '') + sub + '</th>';
     }).join('');
     return '<colgroup>' + cols + '</colgroup><thead><tr><th class="name">Product</th>' + ths +
       (multi ? '<th class="chg" title="Latest price compared with the first price seen">Change</th>' : '') + '</tr></thead>';
@@ -1011,20 +1017,30 @@ footer .linkbtn:hover { color: var(--ink); }
       runs.map(function (_, i) { return cellHtml(row, i); }).join('') + chg + '</tr>';
   }
 
+  // The table opens at the latest run and stays there until the reader scrolls back.
+  var atLatest = true;
+  function sizeTable() {
+    var wrap = $('tablewrap'), minWidth = nameWidth() + runs.length * 64 + (multi ? 86 : 0);
+    $('grid').style.minWidth = minWidth + 'px';
+    wrap.classList.toggle('scroll', minWidth > wrap.clientWidth);
+    if (atLatest) wrap.scrollLeft = wrap.scrollWidth;
+  }
+  $('tablewrap').addEventListener('scroll', function () {
+    atLatest = this.scrollWidth - this.clientWidth - this.scrollLeft < 2;
+  });
+
   var shown = [];
   function render(animateTable) {
     var all = matching();
     shown = all.slice(0, state.limit);
     renderLede();
     var grid = $('grid');
-    var minWidth = nameWidth() + runs.length * 64 + (multi ? 86 : 0);
-    grid.style.minWidth = minWidth + 'px';
-    $('tablewrap').classList.toggle('scroll', minWidth > $('tablewrap').clientWidth);
     var tbodyCls = animateTable && !REDUCED_MOTION ? ' class="swap"' : '';
     grid.innerHTML = headHtml() + '<tbody' + tbodyCls + '>' + shown.map(rowHtml).join('') + '</tbody>';
     if (!all.length) {
       grid.insertAdjacentHTML('beforeend', '<tbody><tr><td class="nomatch" colspan="' + (runs.length + 2) + '">No products match.</td></tr></tbody>');
     }
+    sizeTable();
 
     var n = all.length, q = state.q.trim(), status = $('status');
     $('search-box').classList.toggle('has-val', q.length > 0);
@@ -1225,7 +1241,7 @@ footer .linkbtn:hover { color: var(--ink); }
     lo = Math.floor(lo / step - 1e-9) * step; hi = Math.ceil(hi / step + 1e-9) * step;
     var y = function (v) { return bottom - (v - lo) / (hi - lo) * (bottom - top); };
     var y0 = y(0), s = hoverBands(W, top - 6, bottom);
-    s += yTicks(W, y, lo, hi, step, function (t) { return fmtPct(t, step < 1 ? 1 : 0); });
+    s += yTicks(W, y, lo, hi, step, function (t) { return fmtPct(t, t % 1 ? 1 : 0); });
 
     var segs = [], seg = [];
     INDEX.forEach(function (p, i) {

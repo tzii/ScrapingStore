@@ -730,3 +730,84 @@ def test_an_unknown_currency_stays_unknown_in_the_csv(report_page, tmp_path):
     rows = {row["name"]: row for row in download_rows(page)}
     assert (rows["Product U"]["currency"], rows["Product U"]["price"]) == ("", "")
     assert rows["Product E"]["currency"] == "EUR"
+
+
+def _runs_at(started, prices=None):
+    """One product seen in every run, each run started at the given time."""
+    prices = prices or [10] * len(started)
+    history = [
+        ({"run_id": f"run-{i}", "started_at": at, "status": "complete"}, [item("A", price)])
+        for i, (at, price) in enumerate(zip(started, prices, strict=True))
+    ]
+    return ReportSnapshot.from_products(
+        history[-1][1],
+        run=history[-1][0],
+        history=history,
+        generated_at=datetime(2026, 12, 31, tzinfo=timezone.utc),
+    )
+
+
+def _table(page):
+    """How the run headings sit in the table, and whether the latest one is in view."""
+    return page.evaluate(
+        """() => {
+          const wrap = document.getElementById('tablewrap').getBoundingClientRect();
+          const box = th => {  // the text itself, which may be wider than its cell
+            const text = document.createTreeWalker(th, NodeFilter.SHOW_TEXT), r = [];
+            while (text.nextNode()) {
+              const range = document.createRange();
+              range.selectNodeContents(text.currentNode);
+              r.push(...range.getClientRects());
+            }
+            return [Math.min(...r.map(b => b.left)), Math.max(...r.map(b => b.right))];
+          };
+          const heads = [...document.querySelectorAll('#grid th[data-run]')].map(box);
+          const latest = heads[heads.length - 1];
+          return {
+            overlaps: heads.filter((h, i) => i && h[0] < heads[i - 1][1]).length,
+            latestInView: latest[0] >= wrap.left && latest[1] <= wrap.right,
+            scrollLeft: document.getElementById('tablewrap').scrollLeft,
+          };
+        }"""
+    )
+
+
+@pytest.mark.parametrize("width", [390, 768, 1440])
+def test_run_headings_do_not_overlap_and_the_latest_run_is_in_view(report_page, tmp_path, width):
+    """Two runs on one day add the time to every heading; 16 of them overlapped at any width,
+    and the table opened at the oldest run."""
+    started = ["2026-12-17T01:14:00+00:00"] + [
+        f"2026-12-{day}T14:27:00+00:00" for day in range(17, 32)
+    ]
+    page = report_page
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(render(tmp_path, _runs_at(started)))
+    expect(page.locator("#grid th[data-run]").first).to_have_text("17 Dec 01:14")
+    table = _table(page)
+    assert table["overlaps"] == 0
+    assert table["latestInView"]
+
+
+def test_the_table_stays_where_the_reader_scrolled_it(report_page, tmp_path):
+    started = [f"2026-12-{day}T14:27:00+00:00" for day in range(10, 26)]
+    page = report_page
+    page.goto(render(tmp_path, _runs_at(started)))
+    # Narrowing the window keeps the latest run in view.
+    page.set_viewport_size({"width": 390, "height": 900})
+    page.wait_for_function("document.querySelector('#grid th.name').offsetWidth === 160")
+    assert _table(page)["latestInView"]
+    # Once the reader scrolls back, filtering the table does not move it.
+    page.evaluate("document.getElementById('tablewrap').scrollLeft = 100")
+    page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    page.locator("#q").fill("Product")
+    expect(page.locator("#status")).to_contain_text("matches")
+    assert _table(page)["scrollLeft"] == 100
+
+
+def test_price_index_labels_state_the_value_of_their_gridline(report_page, tmp_path):
+    """Gridlines 2.5% apart were labelled -3%, -5%, -8%, -10%."""
+    started = ["2026-12-17T10:00:00+00:00", "2026-12-18T10:00:00+00:00"]
+    page = report_page
+    page.goto(render(tmp_path, _runs_at(started, [100, 91])))
+    labels = page.locator('#chart-index text[text-anchor="end"]').all_text_contents()
+    assert labels == ["−10%", "−7.5%", "−5%", "−2.5%", "0%", "+2.5%"]
