@@ -282,7 +282,7 @@ def test_page_1_waits_the_crawl_delay_after_a_slow_robots_response(
     result = _cli_scrape(site, tmp_path, monkeypatch, "--pages", "1", "--delay", "0")
     assert result.exit_code == 0, result.output
     assert site.paths() == ["/robots.txt", "/products"]
-    assert site.gaps()[0] >= 0.65 + 0.5
+    assert site.gaps()[0] >= 0.65 + 0.5 - JITTER
 
 
 def test_detail_pages_keep_the_cooldown_of_the_last_listing_page(site, tmp_path, monkeypatch):

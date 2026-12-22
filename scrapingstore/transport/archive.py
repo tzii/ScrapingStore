@@ -211,6 +211,11 @@ def reparse_run(
         replayed.run_id = str(uuid4())
         for prod in new_products:
             prod.last_run_id = replayed.run_id
+            # The same observation read again: with its original time it replaces that row in
+            # the catalog, but never one that a later run saved.
+            original = old_by_key.get(prod.source_key)
+            if original is not None:
+                prod.scraped_at = as_utc(original.scraped_at)
         replayed.accepted_products = len(new_products)
         manifest = {**replayed.manifest(), "history_version": HISTORY_VERSION}
         db.save_collection(

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **`reparse --apply` corrects the catalog.** The corrected products were stamped slightly earlier than the originals, so the catalog and `export` kept the old values until the next collection. They now replace the values read from the same run; products a later run has seen are left alone.
+- **A reparsed run counts as newer than the run it re-reads.** Both start at the same time and their order fell to their random IDs, so `@latest`, `diff` and the report could show the old values after a reparse.
+
 ## [3.1.0] - 2026-12-22
 
 ### Fixed

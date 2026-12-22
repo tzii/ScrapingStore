@@ -9,7 +9,7 @@ ScrapingStore 3.1.0 fixes wrong stock values saved by 3.0.0, adds an itch.io sou
 ## Migration and compatibility
 
 - **Existing databases** open as they are, and the new `categories` column is added automatically. Back up the database first.
-- **Runs saved by 3.0.0 keep their old stock values.** `scrapingstore smells` warns about stock taken from button text, and `scrapingstore reparse <run>` shows what the current parser reads from the archived pages. The surest fix is to collect again: `reparse <run> --apply` saves a corrected run, which the report uses, but `export` keeps the old values until the next collection.
+- **Runs saved by 3.0.0 keep their old stock values.** `scrapingstore smells` warns about stock taken from button text, and `scrapingstore reparse <run>` shows what the current parser reads from the archived pages. Collect again to correct them: in 3.1.0, `reparse <run> --apply` saves a corrected run, but `export` keeps the old values until the next collection, and the report may too.
 - **The first run after upgrading** shows stock going from In Stock to Unknown and fuller category lists. That is the correction, not a change in the store.
 - **robots.txt is now enforced.** `scrape` stops before saving anything when robots.txt forbids page 1 or can't be read because of a server error.
 - **Python 3.10+**, as before. `idna` is a new declared dependency.
