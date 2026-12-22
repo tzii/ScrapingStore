@@ -331,7 +331,8 @@ def test_a_response_that_arrives_after_the_deadline_is_not_used():
         deadline=time.monotonic() + 0.05,
         session=session,  # type: ignore[arg-type]
     )
-    assert session.calls[0]["timeout"] <= 0.05
+    # The deadline less the clock can round to just over 0.05.
+    assert session.calls[0]["timeout"] <= 0.05 + 1e-6
     assert len(session.calls) == 1
     first, second = run.products
     assert first.availability == second.availability == "Unknown"

@@ -62,4 +62,4 @@ Separately, `scrapingstore/quality/smells.py` audits any snapshot for structural
 
 When `archive_html` is enabled (the default), every fetched page's raw bytes are SHA-256 hashed, gzipped, and deduplicated in the `rawpageblob` SQLite table linked from `pagerecord`.
 
-Running `scrapingstore reparse <run>` replays those archived HTML bytes through `ArchiveTransport` using the current parser version and prints a **Parser Diff** (recovered images, categories, prices) before optionally committing with `--apply`. This makes parser bugs recoverable retroactively and separates parser drift from real market changes.
+Running `scrapingstore reparse <run>` replays those archived HTML bytes through `ArchiveTransport` using the current parser version and prints a **Parser Diff** (recovered images, categories, prices) before optionally committing with `--apply`. The committed run counts as newer than the run it re-reads, and it corrects that run's products in the catalog and `export`; products a later run has seen keep that run's values. This makes parser bugs recoverable retroactively and separates parser drift from real market changes.

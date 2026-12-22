@@ -33,7 +33,7 @@ def load_run(db: Path, run_id: str | None) -> tuple[dict[str, Any], list[dict[st
     try:
         if run_id is None:
             row = connection.execute(
-                "SELECT id FROM collectionrun ORDER BY started_at DESC, id DESC LIMIT 1"
+                "SELECT id FROM collectionrun ORDER BY started_at DESC, finished_at DESC, id DESC LIMIT 1"
             ).fetchone()
             if row is None:
                 raise SystemExit(f"{db} has no saved runs")

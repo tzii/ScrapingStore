@@ -269,6 +269,15 @@ class DatabaseManager:
             connection.execute(statement)
 
     @staticmethod
+    def _newest_first() -> Tuple[Any, Any, Any]:
+        """A reparsed run starts when its original did, so the one finished later is newer."""
+        return (
+            col(CollectionRun.started_at).desc(),
+            col(CollectionRun.finished_at).desc(),
+            col(CollectionRun.id).desc(),
+        )
+
+    @staticmethod
     def _run_record(manifest: Dict[str, Any]) -> CollectionRun:
         run_id = str(manifest["run_id"])
         started = _parse_iso_dt(manifest["started_at"])
@@ -623,9 +632,7 @@ class DatabaseManager:
         if limit is not None and limit < 1:
             raise ValueError("Run limit must be at least 1")
         with Session(self.engine) as session:
-            query = select(CollectionRun).order_by(
-                col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc()
-            )
+            query = select(CollectionRun).order_by(*self._newest_first())
             records = session.exec(query.limit(limit) if limit is not None else query).all()
             return [json.loads(record.manifest_json) for record in records]
 
@@ -695,9 +702,7 @@ class DatabaseManager:
             for product in products:
                 session.expunge(product)
             record = session.exec(
-                select(CollectionRun)
-                .order_by(col(CollectionRun.started_at).desc(), col(CollectionRun.id).desc())
-                .limit(1)
+                select(CollectionRun).order_by(*self._newest_first()).limit(1)
             ).first()
             latest_run = json.loads(record.manifest_json) if record else None
             return products, latest_run
@@ -777,7 +782,11 @@ class DatabaseManager:
                     col(ProductObservation.run_id) == col(CollectionRun.id),
                 )
                 .where(ProductObservation.source_key == source_key)
-                .order_by(col(CollectionRun.started_at), col(CollectionRun.id))
+                .order_by(
+                    col(CollectionRun.started_at),
+                    col(CollectionRun.finished_at),
+                    col(CollectionRun.id),
+                )
             )
             rows = session.exec(stmt).all()
             timeline = []
