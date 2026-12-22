@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scrapingstore"
-version = "3.0.0"
+version = "3.1.0"
 description = "Collect product prices and stock across repeated runs, keep every run in SQLite, and build an offline HTML report of what changed."
 authors = [
     {name = "Simone"},

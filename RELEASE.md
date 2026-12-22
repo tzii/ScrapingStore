@@ -1,24 +1,29 @@
-# ScrapingStore 3.0.0
+# ScrapingStore 3.1.0
 
-ScrapingStore 3.0.0 moves the codebase into a proper `scrapingstore` package, replaces the 2.x dashboards with a single-file offline HTML report, adds a content-addressed raw HTML archive (`reparse`), quality gates and data forensics (`smells`), pluggable adapters (`JsonLdAdapter`, TOML `RecipeAdapter`, deterministic `MockMarket`), and a run-oriented CLI, local server, and TUI.
+ScrapingStore 3.1.0 fixes wrong stock values saved by 3.0.0, adds an itch.io source, enforces robots.txt, and corrects how the report compares runs.
+
+## Upgrade if you use stock data
+
+3.0.0 read the "Add to Basket" button as "In Stock". The sandbox shows that button on every product, so every listed product was saved as in stock: 32 of the 64 on pages 1-2 were wrong. 3.1.0 never reads stock from button text. A listing card that doesn't state its stock is saved as `Unknown`, and `scrape --stock-from-details` reads the stock from each product's own page.
 
 ## Migration and compatibility
 
-- **Package layout:** Import from `scrapingstore.*`. Legacy 2.x shims (`models.py`, `database.py`, `comparison.py`, `config.py`, `visualization/*`) remain available with `DeprecationWarning` for transition compatibility.
-- **Reports:** `dashboard_terminal.html` and `generate_terminal_dashboard` are removed; legacy report calls now write the single offline HTML report, and `docs/dashboard_terminal.html` redirects to `docs/index.html`.
-- **SQLite:** Back up existing databases before upgrading. Schema upgrades add typed columns (`price_minor`, `RawPageBlob`, page telemetry) while preserving run history and nullable unknown prices.
-- **Runtime:** Python 3.10+, optional Playwright Chromium for JS storefronts, optional `pandas` extra (`pip install ".[pandas]"`). Core analytics and report generation require no pandas and zero network access.
+- **Existing databases** open as they are, and the new `categories` column is added automatically. Back up the database first.
+- **Runs saved by 3.0.0 keep their old stock values.** `scrapingstore smells` warns about stock taken from button text, and `scrapingstore reparse <run>` shows what the current parser reads from the archived pages. The surest fix is to collect again: `reparse <run> --apply` saves a corrected run, which the report uses, but `export` keeps the old values until the next collection.
+- **The first run after upgrading** shows stock going from In Stock to Unknown and fuller category lists. That is the correction, not a change in the store.
+- **robots.txt is now enforced.** `scrape` stops before saving anything when robots.txt forbids page 1 or can't be read because of a server error.
+- **Python 3.10+**, as before. `idna` is a new declared dependency.
 
 ## Validation
 
-- Full test suite including real Chromium browser regressions (`pytest --run-browser`: 206 passed).
-- Static checks: `ruff check scrapingstore tests scripts` and `mypy scrapingstore`.
-- CI matrix verifies wheel build and isolated install with zero `site-packages` namespace pollution on Linux and Windows (Python 3.10 and 3.13).
-- Visual review of the offline report across light/dark themes, filtered states, hover interactions, and `390×844` mobile viewports with zero external requests and full `prefers-reduced-motion` support.
+- Full test suite, including the Chromium report tests (`pytest --run-browser`: 779 tests).
+- Static checks: `ruff check`, `ruff format --check` and `mypy scrapingstore`.
+- CI builds the wheel and installs it into clean environments on Linux and Windows (Python 3.10 and 3.13).
+- Upgrade check: a database saved by the published 3.0.0 wheel was opened, compared, reparsed and added to with 3.1.0.
+- Daily collection since 17 December 2026: every itch.io run matches its archived RSS, and the sandbox control shows no changes.
 
 ## Rollout
 
-1. Ensure all CI checks pass on `main`, including the clean wheel install matrix.
-2. Rebuild and verify `docs/index.html` and README previews (`python -m scripts.refresh_demo && python -m scripts.capture_readme`).
-3. Tag and publish `v3.0.0` on GitHub Releases with the built wheel and source archive (`python -m build`).
-4. Verify the published GitHub Pages demo (`https://tzii.github.io/ScrapingStore/`).
+1. Merge the release pull request once all CI checks pass, including the clean wheel install matrix.
+2. Tag `v3.1.0` on the merge commit and publish it on GitHub Releases with the wheel and source archive (`python -m build`).
+3. Install the published wheel in a clean environment and run `scripts/wheel_smoke.py`.

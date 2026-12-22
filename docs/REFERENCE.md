@@ -39,7 +39,7 @@ Configuration is lazy (zero side effects on import) and loads `.env` from the cu
 
 ```bash
 BASE_URL="https://sandbox.oxylabs.io/products"
-USER_AGENT="ScrapingStore/3.0.0 (+https://github.com/tzii/ScrapingStore)"
+USER_AGENT="ScrapingStore/3.1.0 (+https://github.com/tzii/ScrapingStore)"
 MAX_RETRIES=3
 RETRY_BACKOFF=0.5
 DEFAULT_TIMEOUT=30

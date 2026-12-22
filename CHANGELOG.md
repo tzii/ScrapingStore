@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-22
+
 ### Fixed
 - **The report's run table stays readable as runs add up.** With two runs on one day, every heading carries its time and was wider than its column, so headings overlapped on phones and, from about ten runs, on desktops. The time now sits under the date. A table too wide for the page opens at the latest run instead of the oldest.
 - **The price chart's axis labels are exact.** Gridlines 2.5% apart were labelled −3%, −5%, −8%; they now read −2.5%, −5%, −7.5%.
