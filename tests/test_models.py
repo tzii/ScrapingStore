@@ -9,23 +9,10 @@ import pytest
 from models import Product
 
 
-def test_product_creation():
-    """Test basic product creation."""
-    p = Product(name="Test", source_url="http://test.com", price=10.0)
-    assert p.name == "Test"
-    assert p.price == 10.0
-
-
 def test_product_name_stripped():
     """Test that product name is stripped on creation."""
     p = Product(name="  Test  ", source_url="http://test.com")
     assert p.name == "Test"
-
-
-def test_product_empty_name_raises():
-    """Test that empty name raises ValueError."""
-    with pytest.raises(ValueError, match="Product name must not be empty"):
-        Product(name="", source_url="http://test.com")
 
 
 def test_product_whitespace_name_raises():

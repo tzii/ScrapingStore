@@ -113,7 +113,8 @@ def serve(site: LoopbackSite) -> Iterator[LoopbackSite]:
 
     server = _Server(("127.0.0.1", 0), _Handler)
     site.base = f"http://127.0.0.1:{server.server_port}"
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # shutdown() waits for the current poll to end: half a second a test at the default.
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
         yield site

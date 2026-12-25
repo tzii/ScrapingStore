@@ -33,6 +33,7 @@ def card_html(identity="1", price="59,99 €", name="A product", availability="I
     [
         ("59.99 €", 59.99, "known"),
         ("59,99 €", 59.99, "known"),
+        ("1059.99 €", 1059.99, "known"),
         ("1.299,99 €", 1299.99, "known"),
         ("1,299.99 €", 1299.99, "known"),
         ("1 299,99 €", 1299.99, "known"),
