@@ -874,6 +874,27 @@ def test_older_missing_products_are_listed_on_request(report_page, tmp_path):
     notes = page.locator("#notes")
     expect(notes.locator("li:visible", has_text="last seen on")).to_have_count(2)
     expect(notes).to_contain_text("1 last seen on 4 Sep in the runs shown: Product day-3.")
-    notes.get_by_role("button", name="Show products last seen in 2 earlier runs").click()
+    notes.get_by_role("button", name="Show products last seen in 2 earlier runs").press("Enter")
     expect(notes.locator("li:visible", has_text="last seen on")).to_have_count(4)
     expect(notes.get_by_role("button")).to_have_count(0)
+    # The button is gone: a keyboard reader carries on from the first note it revealed.
+    expect(notes.locator("li:focus")).to_contain_text("last seen on 2 Sep")
+
+
+def test_only_prices_read_twice_are_called_unchanged(report_page, tmp_path):
+    """One readable price has nothing to be compared with, however often the product was seen."""
+
+    def products(day):
+        listed = [item("same", 10), item("read once", 10 if day else None)]
+        return listed + ([item("new", 10)] if day else [])
+
+    page = report_page
+    page.goto(render(tmp_path, daily_runs(2, products)))
+    show_all = page.locator('[data-all="1"]')
+    if show_all.count():
+        show_all.first.click()
+    changes = {
+        row.locator(".nm > :first-child").inner_text(): row.locator("td.chg").inner_text()
+        for row in page.locator("#grid tbody tr").all()
+    }
+    assert changes == {"Product same": "–", "Product read once": "", "Product new": ""}

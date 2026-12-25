@@ -738,11 +738,12 @@ footer .linkbtn:hover { color: var(--ink); }
   var latestDate = runs[L].started_at;
 
   var rows = T.rows.map(function (r, idx) {
-    var events = 0, firstPrice = null, firstCurrency = null, gaps = 0;
+    var events = 0, firstPrice = null, firstCurrency = null, gaps = 0, priced = 0;
     r.cells.forEach(function (c) {
       if (!c) return;
       if (c[2] || c[3]) events++;
       if (c[2] === 'down_gap' || c[2] === 'up_gap') gaps++;
+      if (c[0] != null) priced++;
       if (c[0] != null && firstPrice == null) { firstPrice = c[0]; firstCurrency = cur(r, c); }
     });
     var now = r.last === L ? r.cells[L] : null;
@@ -762,7 +763,7 @@ footer .linkbtn:hover { color: var(--ink); }
       cells: r.cells, first: r.first, last: r.last, comparable: r.comparable, mixed: r.mixed_currency,
       lastSeen: r.last_seen, idx: idx, ev: ev, gaps: gaps, latestEvent: latestEvent,
       activity: events + (strong && r.first > 0 ? 1 : 0) + (strong && r.last != null && r.last < L ? 1 : 0),
-      lastPrice: lastPrice,
+      lastPrice: lastPrice, priced: priced,
       change: r.comparable && lastPrice != null && firstPrice != null && firstCurrency === cur(r, now) ? round2(lastPrice - firstPrice) : null,
       text: (r.name + ' ' + (r.category || '')).toLowerCase(),
     };
@@ -943,8 +944,8 @@ footer .linkbtn:hover { color: var(--ink); }
       : '<span>' + esc(row.name) + '</span>';
     var chg = '';
     if (multi) {
-      // A price seen in one run only has nothing to be compared with.
-      if (row.change === 0 && row.first !== row.last) chg = '<span class="flat">&ndash;</span>';
+      // A price read in one run only has nothing to be compared with.
+      if (row.change === 0 && row.priced > 1) chg = '<span class="flat">&ndash;</span>';
       else if (row.change) chg = '<i class="' + (row.change < 0 ? 'dn' : 'up') + '">' + (row.change < 0 ? '&#9660;' : '&#9650;') + '</i>' + Math.abs(row.change).toFixed(2);
       chg = '<td class="chg">' + chg + '</td>';
     }
@@ -1707,8 +1708,12 @@ footer .linkbtn:hover { color: var(--ink); }
   $('notes').addEventListener('click', function (e) {
     var more = e.target.closest('[data-notes]');
     if (!more) return;
+    var older = this.querySelectorAll('li[hidden]');
+    older.forEach(function (li) { li.hidden = false; });
+    // The button goes away, so focus moves to the first note it revealed.
+    older[0].tabIndex = -1;
+    older[0].focus();
     more.parentElement.remove();
-    this.querySelectorAll('li[hidden]').forEach(function (li) { li.hidden = false; });
   });
   $('lede').addEventListener('click', function (e) {
     var b = e.target.closest('button[data-ev]');
