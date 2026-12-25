@@ -64,15 +64,18 @@ def test_one_save_applies_its_rows_in_order_and_never_rewinds(db_manager):
             seen("added", 0.0, 6, categories=["Action", "RPG"]),
             seen("twice", 1.0, 6),
             seen("twice", 2.0, 6),
+            seen("rewound", 3.0, 6),
+            seen("rewound", 4.0, 5),
         ]
     )
 
     saved = {p.source_id: p for p in db_manager.get_all_products()}
-    assert {key: p.price for key, p in saved.items()} == {
-        "newer": None,
-        "older": 10.0,
-        "added": 0.0,
-        "twice": 2.0,
+    assert {key: (p.price, p.price_minor) for key, p in saved.items()} == {
+        "newer": (None, None),
+        "older": (10.0, 1000),
+        "added": (0.0, 0),
+        "twice": (2.0, 200),
+        "rewound": (3.0, 300),
     }
     assert saved["newer"].price_status == "missing"
     assert saved["older"].categories == ["RPG"]
