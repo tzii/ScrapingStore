@@ -34,7 +34,7 @@ jobs:
         run: mypy scrapingstore
 
       - name: Test with pytest (including real Chromium browser suite)
-        run: pytest --run-browser --cov=scrapingstore --cov-report=term-missing
+        run: pytest --run-browser --cov=scrapingstore --cov-report=term-missing --durations=25
 
   wheel-install:
     runs-on: ${{ matrix.os }}
