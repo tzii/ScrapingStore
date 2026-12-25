@@ -32,7 +32,6 @@
   --rise-soft: rgba(205, 53, 53, 0.10);
   --rise-ring: rgba(205, 53, 53, 0.24);
   --warn: #b46c00;
-  --warn-soft: rgba(180, 108, 0, 0.12);
   --neutral-soft: rgba(15, 20, 25, 0.06);
   --tip-bg: #131820;
   --tip-ink: #f6f8fa;
@@ -61,7 +60,6 @@
     --rise-soft: rgba(242, 107, 107, 0.14);
     --rise-ring: rgba(242, 107, 107, 0.30);
     --warn: #f4b63d;
-    --warn-soft: rgba(244, 182, 61, 0.14);
     --neutral-soft: rgba(241, 243, 246, 0.09);
     --tip-bg: #1e232d;
     --tip-ink: #f5f7fa;
@@ -88,7 +86,6 @@
   --rise-soft: rgba(242, 107, 107, 0.14);
   --rise-ring: rgba(242, 107, 107, 0.30);
   --warn: #f4b63d;
-  --warn-soft: rgba(244, 182, 61, 0.14);
   --neutral-soft: rgba(241, 243, 246, 0.09);
   --tip-bg: #1e232d;
   --tip-ink: #f5f7fa;
@@ -136,10 +133,6 @@ code {
   from { stroke-dashoffset: var(--len, 600); }
   to { stroke-dashoffset: 0; }
 }
-@keyframes fadeArea {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
 @keyframes popDot {
   from { opacity: 0; transform: scale(0.35); }
   to { opacity: 1; transform: scale(1); }
@@ -152,8 +145,7 @@ code {
 /* ---------- header ---------- */
 .top {
   display: flex; justify-content: space-between; align-items: center; gap: 16px;
-  padding: 18px 0 16px;
-  border-bottom: 1px solid var(--hair);
+  padding: 18px 0 0;
   color: var(--ink-2);
   animation: fadeUp 320ms var(--ease) backwards;
 }
@@ -172,7 +164,7 @@ code {
 
 /* ---------- lede & facts ---------- */
 h1.lede {
-  margin: 44px 0 0; max-width: 29em;
+  margin: 28px 0 0; max-width: 29em;
   font-size: clamp(24px, 2.85vw, 33px);
   line-height: 1.32; font-weight: 450; letter-spacing: -0.025em;
   text-wrap: pretty;
@@ -235,17 +227,13 @@ h1.lede {
 /* ---------- overview charts ---------- */
 .overview {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px 40px;
-  margin: 44px 0 0;
+  margin: 32px 0 0;
   animation: fadeUp 460ms var(--ease) 110ms backwards;
 }
 figure.chart { margin: 0; min-width: 0; }
 .overview figure.chart {
   display: flex; flex-direction: column;
-  padding-top: 16px;
-  border-top: 1px solid var(--hair);
-  transition: border-color 180ms var(--ease);
 }
-.overview figure.chart:hover { border-top-color: var(--line); }
 .overview .plot { margin-top: auto; }
 h2 {
   margin: 0 0 12px;
@@ -259,18 +247,17 @@ figure.chart h2 { font-size: 15px; margin: 0 0 6px; }
   font-size: 13px; color: var(--ink-2);
 }
 .key span { display: inline-flex; align-items: center; gap: 6px; }
-.key .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2.5px; box-sizing: border-box; }
+.key .sw { display: inline-block; width: 10px; height: 10px; box-sizing: border-box; }
 .key .sw.hollow { border: 1.5px solid var(--ink-2); }
 .key .sw.dot { border-radius: 50%; background: var(--ink-2); }
 .key .sw.dot.hollow { background: transparent; }
-.key .sw.tick { width: 2px; height: 12px; border-radius: 1px; background: var(--ink); }
+.key .sw.tick { width: 2px; height: 12px; background: var(--ink); }
 
 .plot { display: block; width: 100%; height: auto; overflow: visible; }
 .plot text { font-size: 11.5px; fill: var(--muted); font-variant-numeric: tabular-nums; }
 .plot text.lbl { fill: var(--ink-2); font-weight: 500; }
 .plot text.val { fill: var(--ink); font-weight: 600; font-size: 12.5px; }
 .plot text.cat { fill: var(--ink); font-size: 13px; transition: fill 150ms var(--ease); }
-.plot text.cat .cnt { fill: var(--muted); font-size: 12px; }
 .plot .zero, .plot .axis { stroke: var(--line); stroke-width: 1; }
 .plot .gl, .plot .row { stroke: var(--hair); stroke-width: 1; transition: stroke 150ms var(--ease); }
 .plot .row.on { stroke: var(--line); }
@@ -293,11 +280,6 @@ figure.chart h2 { font-size: 15px; margin: 0 0 6px; }
 .plot.anim .line {
   stroke-dasharray: var(--len, 600);
   animation: drawLine 620ms var(--ease) both;
-}
-.plot .area-up { fill: url(#grad-up); }
-.plot .area-dn { fill: url(#grad-dn); }
-.plot.anim .area-up, .plot.anim .area-dn {
-  animation: fadeArea 520ms var(--ease) 140ms backwards;
 }
 .plot .pt {
   fill: var(--ink); stroke: var(--bg); stroke-width: 2;
@@ -342,7 +324,7 @@ figure.chart h2 { font-size: 15px; margin: 0 0 6px; }
 /* ---------- controls & table ---------- */
 .controls {
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
-  margin: 52px 0 0; padding-bottom: 14px;
+  margin: 40px 0 0; padding-bottom: 10px;
   animation: fadeUp 460ms var(--ease) 150ms backwards;
 }
 .status { flex: 1 1 280px; color: var(--ink-2); font-size: 14px; }
@@ -358,7 +340,7 @@ figure.chart h2 { font-size: 15px; margin: 0 0 6px; }
 }
 .search-box:focus-within .search-ico { color: var(--ink); }
 .search {
-  width: 100%; height: 34px; padding: 0 28px 0 31px;
+  width: 100%; height: 34px; padding: 0 10px 0 31px;
   border-radius: var(--radius);
   border: 1px solid var(--hair);
   background: var(--surface);
@@ -372,17 +354,6 @@ figure.chart h2 { font-size: 15px; margin: 0 0 6px; }
   border-color: var(--drop);
   box-shadow: 0 0 0 3px var(--drop-soft);
 }
-.kbd-hint {
-  position: absolute; right: 9px; pointer-events: none;
-  font-size: 12px; font-weight: 500; color: var(--muted);
-  padding: 0 5px; line-height: 18px;
-  border: 1px solid var(--hair); border-radius: 4px;
-  background: var(--surface-subtle);
-  transition: opacity 140ms var(--ease);
-}
-.search-box:focus-within .kbd-hint,
-.search-box.has-val .kbd-hint { opacity: 0; }
-
 select {
   height: 34px; padding: 0 28px 0 10px;
   border-radius: var(--radius);
@@ -404,16 +375,12 @@ select:focus {
 }
 
 .linkbtn {
-  display: inline-flex; align-items: center; gap: 6px;
-  background: none; border: 0; padding: 4px 2px; cursor: pointer;
+  background: none; border: 0; padding: 4px 0; cursor: pointer;
   color: var(--ink); font-size: 13.5px; font-weight: 500;
   text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 4px;
   transition: color 160ms var(--ease), text-decoration-color 160ms var(--ease);
 }
 .linkbtn:hover { text-decoration-color: var(--ink); }
-.linkbtn svg { flex: none; opacity: 0.72; transition: transform 160ms var(--ease), opacity 160ms var(--ease); }
-.linkbtn:hover svg { opacity: 1; }
-#csv:hover svg { transform: translateY(1px); }
 button:focus-visible, a:focus-visible {
   outline: 2px solid var(--drop); outline-offset: 2px; border-radius: 4px;
 }
@@ -426,7 +393,6 @@ button:focus-visible, a:focus-visible {
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { font-style: normal; font-size: 9px; }
 .sw-band { width: 26px; height: 12px; border-radius: 6px; background: var(--band); }
-.sw-line { width: 26px; height: 1px; background: var(--line); }
 
 /* Scrolls sideways only when the runs don't fit, so the header stays sticky otherwise. */
 .tablewrap { animation: fadeUp 480ms var(--ease) 185ms backwards; }
@@ -438,9 +404,6 @@ table.grid {
 .grid th {
   position: sticky; top: 0; z-index: 2;
   background: var(--bg);
-  background: color-mix(in srgb, var(--bg) 93%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   font-weight: 500; font-size: 13px; color: var(--ink-2);
   padding: 11px 0 9px; border-bottom: 1px solid var(--hair);
   text-align: center; vertical-align: bottom; white-space: nowrap;
@@ -465,13 +428,8 @@ table.grid {
   position: sticky; left: 0; text-align: left; background: var(--bg);
   padding-right: 16px; overflow: hidden; white-space: nowrap;
 }
-.grid th.name {
-  z-index: 3;
-  background: var(--bg);
-  background: color-mix(in srgb, var(--bg) 93%, transparent);
-}
 /* Run headings scroll underneath it. */
-.tablewrap.scroll th.name { background: var(--bg); }
+.grid th.name { z-index: 3; }
 .grid th.chg, .grid td.chg { text-align: right; padding-right: 4px; }
 .grid td {
   padding: 0; height: 36px;
@@ -516,25 +474,20 @@ td.chg .flat { color: var(--muted); font-weight: 400; }
 /* ---------- lower section ---------- */
 .lower {
   display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 56px;
-  margin: 76px 0 0; padding-top: 28px; border-top: 1px solid var(--hair);
+  margin: 64px 0 0;
 }
 .lower.single { grid-template-columns: minmax(0, 1fr); }
 .side { display: flex; flex-direction: column; gap: 44px; min-width: 0; }
 .aside { color: var(--ink-2); margin: 14px 0 0; font-size: 14px; max-width: 65ch; }
 
 ul.notes { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 14px; }
-ul.notes li {
-  padding: 1px 0 1px 13px;
-  border-left: 2px solid var(--hair);
-  color: var(--ink-2); font-size: 14px; line-height: 1.5;
-}
-ul.notes li.note-warn { border-left-color: var(--warn); }
+ul.notes li { color: var(--ink-2); font-size: 14px; line-height: 1.5; }
 ul.notes li strong { color: var(--ink); font-weight: 600; }
 
 /* ---------- footer ---------- */
 footer {
   display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
-  margin: 72px 0 0; padding: 18px 0 44px; border-top: 1px solid var(--hair);
+  margin: 56px 0 0; padding: 0 0 36px;
   color: var(--muted); font-size: 13px;
 }
 footer .linkbtn { color: var(--ink-2); font-size: 13px; }
@@ -562,12 +515,12 @@ footer .linkbtn:hover { color: var(--ink); }
 }
 @media (max-width: 760px) {
   .wrap { padding: 0 16px; }
-  .top { padding: 14px 0 12px; }
-  .overview { grid-template-columns: minmax(0, 1fr); gap: 32px; margin-top: 32px; }
-  h1.lede { font-size: 23px; margin-top: 28px; }
-  .lower { grid-template-columns: minmax(0, 1fr); gap: 40px; margin-top: 56px; }
+  .top { padding: 14px 0 0; }
+  .overview { grid-template-columns: minmax(0, 1fr); gap: 28px; margin-top: 28px; }
+  h1.lede { font-size: 23px; margin-top: 22px; }
+  .lower { grid-template-columns: minmax(0, 1fr); gap: 40px; margin-top: 48px; }
   .search-box { flex: 1 1 100%; width: auto; }
-  .controls { margin-top: 36px; }
+  .controls { margin-top: 32px; }
 }
 
 /* ---------- reduced motion ---------- */
@@ -634,8 +587,7 @@ footer .linkbtn:hover { color: var(--ink); }
           <circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.5"/>
           <path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
         </svg>
-        <input class="search" id="q" type="search" placeholder="Search products" aria-label="Search products" autocomplete="off">
-        <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+        <input class="search" id="q" type="search" placeholder="Search products" aria-label="Search products" title="Press / to search" autocomplete="off">
       </div>
       <select id="sort" aria-label="Sort products">
         <option value="latest">Latest changes first</option>
@@ -645,10 +597,7 @@ footer .linkbtn:hover { color: var(--ink); }
         <option value="name">Name</option>
       </select>
       <button class="linkbtn" id="csv" type="button" aria-label="Export matching products as CSV">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M8 2.5v7.5m0 0L5.25 7.25M8 10l2.75-2.75M3 13h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        <span>Download CSV</span>
+        Download CSV
       </button>
     </div>
     <div class="legend" id="legend" aria-hidden="true"></div>
@@ -679,13 +628,9 @@ footer .linkbtn:hover { color: var(--ink); }
   </main>
 
   <footer>
-    <span id="generated">Generated {{ timestamp }} UTC · ScrapingStore {{ version }}</span>
+    <span id="generated">Generated {{ timestamp }} UTC by ScrapingStore {{ version }}</span>
     <button class="linkbtn" id="theme" type="button">
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/>
-        <path d="M8 2a6 6 0 0 1 0 12V2z" fill="currentColor"/>
-      </svg>
-      <span>Switch theme</span>
+      Switch theme
     </button>
   </footer>
 </div>
@@ -895,13 +840,7 @@ footer .linkbtn:hover { color: var(--ink); }
       bits.push(seenNow.length + ' ' + plural(seenNow.length, 'product', 'products') + ' seen, ' + stockSummary(seenNow, L) + '.');
     }
     if (prices.length) bits.push('Median price ' + money(median(prices), mainCurrency) + '.');
-    if (multi) {
-      var gaps = runs.slice(1).map(function (r, i) { return (new Date(r.started_at) - new Date(runs[i].started_at)) / 864e5; });
-      var weekly = gaps.length > 0 && gaps.every(function (g) { return Math.abs(g - 7) < 1.5; });
-      bits.push(runs.length + ' ' + (weekly ? 'weekly ' : '') + 'runs since ' + dateLong(runs[0].started_at) + '.');
-    } else if (latestDate) {
-      bits.push('Collected ' + dateLong(latestDate) + '.');
-    }
+    if (!multi && latestDate) bits.push('Collected ' + dateLong(latestDate) + '.');
     $('facts').textContent = bits.join(' ');
   })();
 
@@ -940,15 +879,11 @@ footer .linkbtn:hover { color: var(--ink); }
       });
     });
     var items = [];
-    if (multi) {
-      items.push('<span><span class="sw-line"></span>Same price</span>');
-      items.push('<span><i class="dn">&#9660;</i>Price dropped</span>');
-      items.push('<span><i class="up">&#9650;</i>Price rose</span>');
-      if (has.gap) items.push('<span><i class="dn">&#9661;</i><i class="up">&#9651;</i>Changed, run unknown</span>');
-    }
+    if (multi && has.gap) items.push('<span><i class="dn">&#9661;</i><i class="up">&#9651;</i>Changed, run unknown</span>');
     if (has.out) items.push('<span><span class="sw-band"></span>Sold out</span>');
     if (has.unk) items.push('<span>? Price unreadable</span>');
     $('legend').innerHTML = items.join('');
+    $('legend').hidden = !items.length;
   })();
 
   /* ---------- table ---------- */
@@ -1008,8 +943,9 @@ footer .linkbtn:hover { color: var(--ink); }
       : '<span>' + esc(row.name) + '</span>';
     var chg = '';
     if (multi) {
-      if (row.change === 0) chg = '<span class="flat">&ndash;</span>';
-      else if (row.change != null) chg = '<i class="' + (row.change < 0 ? 'dn' : 'up') + '">' + (row.change < 0 ? '&#9660;' : '&#9650;') + '</i>' + Math.abs(row.change).toFixed(2);
+      // A price seen in one run only has nothing to be compared with.
+      if (row.change === 0 && row.first !== row.last) chg = '<span class="flat">&ndash;</span>';
+      else if (row.change) chg = '<i class="' + (row.change < 0 ? 'dn' : 'up') + '">' + (row.change < 0 ? '&#9660;' : '&#9650;') + '</i>' + Math.abs(row.change).toFixed(2);
       chg = '<td class="chg">' + chg + '</td>';
     }
     return '<tr data-r="' + row.idx + '"><td class="name" title="' + esc(row.name) + '"><div class="nm">' + name +
@@ -1043,7 +979,6 @@ footer .linkbtn:hover { color: var(--ink); }
     sizeTable();
 
     var n = all.length, q = state.q.trim(), status = $('status');
-    $('search-box').classList.toggle('has-val', q.length > 0);
     if (state.ev) {
       status.innerHTML = '<strong>' + n + '</strong> ' + EVENT_STATUS[state.ev](n) + ' ' + eventWhen(state.ev) +
         ' &nbsp;<button class="linkbtn" type="button" data-clear>Show all changes</button>';
@@ -1081,26 +1016,21 @@ footer .linkbtn:hover { color: var(--ink); }
     for (var k = 0; k < steps.length; k++) if (span / steps[k] <= maxTicks) return steps[k];
     return steps[steps.length - 1];
   }
-  // A bar from the baseline to `end`, rounded only at the end away from the baseline.
-  function barPath(x, base, end, w, r) {
-    var h = Math.abs(end - base);
-    if (h < 0.5) return '';
-    r = Math.min(r, w / 2, h);
-    var s = end < base ? 1 : -1, c = end + s * r;
-    return 'M' + x + ',' + base + 'V' + c + 'Q' + x + ',' + end + ' ' + (x + r) + ',' + end +
-      'H' + (x + w - r) + 'Q' + (x + w) + ',' + end + ' ' + (x + w) + ',' + c + 'V' + base + 'Z';
+  function barPath(x, base, end, w) {
+    return Math.abs(end - base) < 0.5 ? '' : 'M' + x + ',' + base + 'V' + end + 'H' + (x + w) + 'V' + base + 'Z';
   }
   function plotWidth(svg) { return Math.max(240, Math.floor(svg.parentElement.clientWidth)); }
   function bandWidth(W) { return (W - PAD.l - PAD.r) / runs.length; }
   function bandX(i, W) { return PAD.l + (i + 0.5) * bandWidth(W); }
-  // Label every run when the labels fit, otherwise every n-th run counting back from the latest.
+  // Label every run when the labels fit, otherwise every n-th run counting back from the
+  // latest. Days only, each once: the table and the tooltips tell two runs on one day apart.
   function runAxis(W, y) {
-    var longest = Math.max.apply(null, runLabels.map(function (l) { return l.length; }));
-    var stride = Math.max(1, Math.ceil((longest * 6.4 + 10) / bandWidth(W)));
+    var longest = Math.max.apply(null, runDays.map(function (l) { return l.length; }));
+    var end = W - PAD.r - longest * 3.2 + 4, pulledIn = Math.max(0, bandX(L, W) - end);
+    var stride = Math.max(1, Math.ceil((longest * 6.4 + 10 + pulledIn) / bandWidth(W)));
     return runs.map(function (_, i) {
-      if ((L - i) % stride) return '';
-      var x = Math.min(bandX(i, W), W - PAD.r - longest * 3.2 + 4);
-      return '<text x="' + x + '" y="' + y + '" text-anchor="middle"' + (i === L ? ' class="lbl"' : '') + '>' + esc(runLabels[i]) + '</text>';
+      if ((L - i) % stride || (i + stride <= L && runDays[i + stride] === runDays[i])) return '';
+      return '<text x="' + Math.min(bandX(i, W), end) + '" y="' + y + '" text-anchor="middle"' + (i === L ? ' class="lbl"' : '') + '>' + esc(runDays[i]) + '</text>';
     }).join('');
   }
   function hoverBands(W, top, bottom) {
@@ -1240,7 +1170,7 @@ footer .linkbtn:hover { color: var(--ink); }
     var step = niceStep(hi - lo, 4);
     lo = Math.floor(lo / step - 1e-9) * step; hi = Math.ceil(hi / step + 1e-9) * step;
     var y = function (v) { return bottom - (v - lo) / (hi - lo) * (bottom - top); };
-    var y0 = y(0), s = hoverBands(W, top - 6, bottom);
+    var s = hoverBands(W, top - 6, bottom);
     s += yTicks(W, y, lo, hi, step, function (t) { return fmtPct(t, t % 1 ? 1 : 0); });
 
     var segs = [], seg = [];
@@ -1249,33 +1179,19 @@ footer .linkbtn:hover { color: var(--ink); }
       else if (seg.length) { segs.push(seg); seg = []; }
     });
     if (seg.length) segs.push(seg);
-    var area = '', line = '', pts = '', approxLen = 0;
+    var line = '', pts = '', approxLen = 0;
     segs.forEach(function (sg) {
       var d = sg.map(function (p, k) {
         if (k) approxLen += Math.hypot(p.x - sg[k - 1].x, p.y - sg[k - 1].y);
         return (k ? 'L' : 'M') + p.x + ',' + p.y;
       }).join('');
       line += d;
-      area += d + 'L' + sg[sg.length - 1].x + ',' + y0 + 'L' + sg[0].x + ',' + y0 + 'Z';
       sg.forEach(function (p, k) {
         var delay = 140 + k * 55;
         pts += '<circle class="pt' + (runs[p.i].status === 'degraded' ? ' hollow' : '') + '" data-i="' + p.i +
           '" cx="' + p.x + '" cy="' + p.y + '" r="4" style="animation-delay:' + delay + 'ms"/>';
       });
     });
-    s += '<defs>' +
-      '<linearGradient id="grad-up" x1="0" y1="0" x2="0" y2="1">' +
-        '<stop offset="0%" stop-color="var(--rise)" stop-opacity="0.22"/>' +
-        '<stop offset="100%" stop-color="var(--rise)" stop-opacity="0.02"/>' +
-      '</linearGradient>' +
-      '<linearGradient id="grad-dn" x1="0" y1="0" x2="0" y2="1">' +
-        '<stop offset="0%" stop-color="var(--drop)" stop-opacity="0.02"/>' +
-        '<stop offset="100%" stop-color="var(--drop)" stop-opacity="0.22"/>' +
-      '</linearGradient>' +
-      '<clipPath id="clip-up"><rect x="0" y="0" width="' + W + '" height="' + y0 + '"/></clipPath>' +
-      '<clipPath id="clip-dn"><rect x="0" y="' + y0 + '" width="' + W + '" height="' + Math.max(0, H - y0) + '"/></clipPath>' +
-    '</defs>';
-    s += '<path class="area-up" clip-path="url(#clip-up)" d="' + area + '"/><path class="area-dn" clip-path="url(#clip-dn)" d="' + area + '"/>';
     s += '<path class="line" style="--len:' + Math.ceil(approxLen + 20) + '" d="' + line + '"/>' + pts;
     s += runAxis(W, H - 6);
     setPlot(svg, W, H, s, shouldAnim);
@@ -1308,11 +1224,11 @@ footer .linkbtn:hover { color: var(--ink); }
     function stack(cx, certain, gap, dir, cls, idx) {
       var out = '', x = cx - bw / 2, base = y0 + dir, end = base + dir * certain * unit;
       var style = 'transform-origin:' + cx + 'px ' + y0 + 'px;animation-delay:' + (idx * 45) + 'ms';
-      if (certain) out += '<path class="bar ' + cls + '" data-i="' + idx + '" style="' + style + '" d="' + barPath(x, base, end, bw, gap ? 0 : 4) + '"/>';
+      if (certain) out += '<path class="bar ' + cls + '" data-i="' + idx + '" style="' + style + '" d="' + barPath(x, base, end, bw) + '"/>';
       if (gap) {
         var gBase = certain ? end + dir * 2 : base;
         var gEnd = gBase + dir * Math.max(3, gap * unit - (certain ? 2 : 0));
-        out += '<path class="bar ' + cls + ' gap" data-i="' + idx + '" style="' + style + '" d="' + barPath(x + 0.75, gBase, gEnd - dir * 0.75, bw - 1.5, 4) + '"/>';
+        out += '<path class="bar ' + cls + ' gap" data-i="' + idx + '" style="' + style + '" d="' + barPath(x + 0.75, gBase, gEnd - dir * 0.75, bw - 1.5) + '"/>';
       }
       return out;
     }
@@ -1347,7 +1263,7 @@ footer .linkbtn:hover { color: var(--ink); }
       parts.forEach(function (p, k) {
         var start = k ? base - 2 : base, end = start - p[1] / hi * (bottom - top) + (k ? 2 : 0);
         if (end > start - 1) end = start - 1;
-        s += '<path class="bar ' + p[0] + '" data-i="' + i + '" style="' + style + '" d="' + barPath(x, start, end, bw, k === parts.length - 1 ? 4 : 0) + '"/>';
+        s += '<path class="bar ' + p[0] + '" data-i="' + i + '" style="' + style + '" d="' + barPath(x, start, end, bw) + '"/>';
         base = end;
       });
     });
@@ -1381,11 +1297,11 @@ footer .linkbtn:hover { color: var(--ink); }
       var attrs = '" data-i="' + i + '" style="transform-origin:' + cx + 'px ' + y0 + 'px;animation-delay:' + (i * 45) + 'ms" d="';
       if (c.fresh) {
         var end = Math.min(base - 2, scale.y(c.fresh));
-        s += '<path class="bar b-in' + attrs + barPath(x, base, end, bw, c.again ? 0 : 4) + '"/>';
+        s += '<path class="bar b-in' + attrs + barPath(x, base, end, bw) + '"/>';
         base = end - 2;
       }
-      if (c.again) s += '<path class="bar b-out' + attrs + barPath(x, base, Math.min(base - 2, scale.y(c.fresh + c.again)), bw, 4) + '"/>';
-      if (c.gone) s += '<path class="bar b-gone' + attrs + barPath(x + 0.75, y0 + 1.75, Math.max(y0 + 4, scale.y(-c.gone) - 0.75), bw - 1.5, 4) + '"/>';
+      if (c.again) s += '<path class="bar b-out' + attrs + barPath(x, base, Math.min(base - 2, scale.y(c.fresh + c.again)), bw) + '"/>';
+      if (c.gone) s += '<path class="bar b-gone' + attrs + barPath(x + 0.75, y0 + 1.75, Math.max(y0 + 4, scale.y(-c.gone) - 0.75), bw - 1.5) + '"/>';
     });
     s += runAxis(W, H - 6);
     setPlot(svg, W, H, s, shouldAnim);
@@ -1399,7 +1315,7 @@ footer .linkbtn:hover { color: var(--ink); }
 
   function overviewTip(kind, i) {
     var r = runs[i];
-    var lines = ['<b>' + esc(runLabels[i]) + '</b>' + (r.status === 'degraded' ? ' <span class="tip-sub">&middot; only ' + readablePct(r) + '% of prices read</span>' : '')];
+    var lines = ['<b>' + esc(runLabels[i]) + '</b>' + (r.status === 'degraded' ? ' <span class="tip-sub">(only ' + readablePct(r) + '% of prices read)</span>' : '')];
     if (r.left_out_before) lines.push('<span class="tip-sub">Changes since ' + esc(runLabels[i - 1]) + '; ' + r.left_out_before + ' ' + plural(r.left_out_before, 'incomplete run', 'incomplete runs') + ' between them left out</span>');
     if (kind === 'index') {
       var p = INDEX[i];
@@ -1461,9 +1377,10 @@ footer .linkbtn:hover { color: var(--ink); }
     main.forEach(function (r) { var c = r.category || 'No category'; (byCat[c] = byCat[c] || []).push(r); });
     var cats = Object.keys(byCat).sort(function (a, b) { return byCat[b].length - byCat[a].length || a.localeCompare(b); });
     if (cats.length > 10) {
-      var other = [];
-      cats.slice(9).forEach(function (c) { other = other.concat(byCat[c]); });
-      cats = cats.slice(0, 9).concat('Other');
+      // A store may have an "Other" category of its own: it joins the small ones.
+      var top9 = cats.filter(function (c) { return c !== 'Other'; }).slice(0, 9), other = [];
+      cats.forEach(function (c) { if (top9.indexOf(c) === -1) other = other.concat(byCat[c]); });
+      cats = top9.concat('Other');
       byCat.Other = other;
     }
     var groups = cats.map(function (c) {
@@ -1504,7 +1421,7 @@ footer .linkbtn:hover { color: var(--ink); }
       rowsSvg += '<line class="row" data-g="' + gi + '" x1="' + x0 + '" x2="' + x1 + '" y1="' + cy + '" y2="' + cy + '"/>';
       if (!single) {
         var nm = g.name.length > maxChars ? g.name.slice(0, maxChars - 1) + '…' : g.name;
-        rowsSvg += '<text class="cat" x="0" y="' + (cy + 4) + '">' + esc(nm) + ' <tspan class="cnt">' + g.rows.length + '</tspan></text>';
+        rowsSvg += '<text class="cat" x="0" y="' + (cy + 4) + '">' + esc(nm) + '</text>';
       }
       if (!single) {
         var mx = x(g.med), mh = Math.max(9, spread + R + 3);
@@ -1529,7 +1446,7 @@ footer .linkbtn:hover { color: var(--ink); }
     if (med >= lo && med <= hi) {
       var mxAll = x(med), endAnchor = mxAll > x1 - 110;
       s += '<line class="medall" x1="' + mxAll + '" x2="' + mxAll + '" y1="' + (top - 8) + '" y2="' + axisY + '"/>';
-      s += '<text class="lbl" x="' + (endAnchor ? mxAll - 6 : mxAll + 6) + '" y="' + (top - 10) + '" text-anchor="' + (endAnchor ? 'end' : 'start') + '">median ' + esc(money(med, mainCurrency)) + '</text>';
+      s += '<text class="lbl" x="' + (endAnchor ? mxAll - 6 : mxAll + 6) + '" y="' + (top - 10) + '" text-anchor="' + (endAnchor ? 'end' : 'start') + '">Median of all</text>';
     }
     setPlot(svg, W, axisY + 26, s + dots, shouldAnim);
 
@@ -1607,11 +1524,11 @@ footer .linkbtn:hover { color: var(--ink); }
       var style = 'transform-origin:' + cx + 'px ' + (bottom - 1) + 'px;animation-delay:' + (i * 45) + 'ms';
       if (b.done) {
         end = bottom - 1 - b.done * unit;
-        s += '<path class="bar b-done" data-b="' + i + '" style="' + style + '" d="' + barPath(x, bottom - 1, end, bw, b.open ? 0 : 4) + '"/>';
+        s += '<path class="bar b-done" data-b="' + i + '" style="' + style + '" d="' + barPath(x, bottom - 1, end, bw) + '"/>';
       }
       if (b.open) {
         var start = b.done ? end - 2 : bottom - 1, oEnd = start - Math.max(3, b.open * unit - (b.done ? 2 : 0));
-        s += '<path class="bar b-open" data-b="' + i + '" style="' + style + '" d="' + barPath(x + 0.75, start, oEnd + 0.75, bw - 1.5, 4) + '"/>';
+        s += '<path class="bar b-open" data-b="' + i + '" style="' + style + '" d="' + barPath(x + 0.75, start, oEnd + 0.75, bw - 1.5) + '"/>';
         end = oEnd;
       }
       s += '<text class="lbl" x="' + cx + '" y="' + (end - 5) + '" text-anchor="middle">' + (b.done + b.open) + '</text>';
@@ -1634,21 +1551,21 @@ footer .linkbtn:hover { color: var(--ink); }
 
   /* ---------- notes ---------- */
   (function renderNotes() {
-    var items = [];
+    var items = [], gone = [], SHOWN = 2;
     var generated = META.generated_at ? new Date(META.generated_at) : null;
     if (generated && latestDate) {
       var age = (generated - new Date(latestDate)) / 864e5;
       if (age > 7) {
-        items.push('<li id="freshness" class="note-warn"><strong>The latest ' + (multi ? 'run' : 'observation') + ' is ' + Math.floor(age) +
+        items.push('<li id="freshness"><strong>The latest ' + (multi ? 'run' : 'observation') + ' is ' + Math.floor(age) +
           ' days old.</strong> Prices and stock may have changed since ' + esc(dateLong(latestDate)) + '.</li>');
       }
     }
     runs.forEach(function (r) {
       if (r.status === 'degraded') {
-        items.push('<li class="note-warn"><strong>' + esc(dateShort(r.started_at)) + ' run was degraded.</strong> Only ' + readablePct(r) +
+        items.push('<li><strong>' + esc(dateShort(r.started_at)) + ' run was degraded.</strong> Only ' + readablePct(r) +
           '% of prices could be read.' + (gapTotal ? ' Prices that changed across it are marked &#9661; or &#9651;, because the run they changed in is unknown.' : '') + '</li>');
       } else if (r.status === 'partial') {
-        items.push('<li class="note-warn"><strong>' + esc(dateShort(r.started_at)) + ' run was partial.</strong> Some pages failed, so products on them weren\'t seen.</li>');
+        items.push('<li><strong>' + esc(dateShort(r.started_at)) + ' run was partial.</strong> Some pages failed, so products on them weren\'t seen.</li>');
       }
     });
     if (multi) {
@@ -1659,7 +1576,7 @@ footer .linkbtn:hover { color: var(--ink); }
       Object.keys(byRun).sort(function (a, b) { return b - a; }).forEach(function (i) {
         var names = byRun[i].slice(0, 6).map(esc);
         if (byRun[i].length > 6) names.push((byRun[i].length - 6) + ' more');
-        items.push('<li><strong>' + byRun[i].length + ' last seen on ' + esc(dateShort(runs[i].started_at)) + ' in the runs shown:</strong> ' + joinAnd(names) + '.</li>');
+        gone.push('<li' + (gone.length < SHOWN ? '' : ' hidden') + '><strong>' + byRun[i].length + ' last seen on ' + esc(runLabels[i]) + ' in the runs shown:</strong> ' + joinAnd(names) + '.</li>');
       });
     }
     var weak = rows.filter(function (r) { return !r.comparable; }).length;
@@ -1668,10 +1585,13 @@ footer .linkbtn:hover { color: var(--ink); }
       items.push('<li><strong>' + weak + plural(weak, ' product has', ' products have') + ' no stable ID,</strong> so ' + plural(weak, 'it', 'they') + ' can\'t be followed across runs.</li>');
     }
     SMELLS.filter(function (s) { return s.severity === 'warn' || s.severity === 'error'; }).forEach(function (s) {
-      items.push('<li class="note-warn"><strong>' + esc(s.title) + '.</strong> ' + esc(s.detail) + '</li>');
+      items.push('<li><strong>' + esc(s.title) + '.</strong> ' + esc(s.detail) + '</li>');
     });
-    $('notes').innerHTML = items.join('');
-    $('notes-wrap').hidden = !items.length;
+    if (gone.length > SHOWN) {
+      gone.push('<li><button class="linkbtn" type="button" data-notes>Show products last seen in ' + (gone.length - SHOWN) + ' earlier ' + plural(gone.length - SHOWN, 'run', 'runs') + '</button></li>');
+    }
+    $('notes').innerHTML = items.concat(gone).join('');
+    $('notes-wrap').hidden = !items.length && !gone.length;
   })();
 
   /* ---------- tooltip ---------- */
@@ -1784,6 +1704,12 @@ footer .linkbtn:hover { color: var(--ink); }
   });
 
   /* ---------- events ---------- */
+  $('notes').addEventListener('click', function (e) {
+    var more = e.target.closest('[data-notes]');
+    if (!more) return;
+    more.parentElement.remove();
+    this.querySelectorAll('li[hidden]').forEach(function (li) { li.hidden = false; });
+  });
   $('lede').addEventListener('click', function (e) {
     var b = e.target.closest('button[data-ev]');
     if (!b) return;

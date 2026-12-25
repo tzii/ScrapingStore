@@ -275,7 +275,7 @@ def test_prices_use_the_stores_main_currency(report_page, tmp_path):
     expect(page.locator("#facts")).to_contain_text("Median price 25.00 USD.")
     expect(page.locator("#prices")).to_be_visible()
     expect(page.locator("#chart-prices circle.dot")).to_have_count(4)
-    expect(page.locator("#chart-prices")).to_contain_text("median 25.00 USD")
+    expect(page.locator("#chart-prices")).to_contain_text("Median of all")
 
 
 def test_empty_report_says_so(report_page, tmp_path):
@@ -811,3 +811,69 @@ def test_price_index_labels_state_the_value_of_their_gridline(report_page, tmp_p
     page.goto(render(tmp_path, _runs_at(started, [100, 91])))
     labels = page.locator('#chart-index text[text-anchor="end"]').all_text_contents()
     assert labels == ["−10%", "−7.5%", "−5%", "−2.5%", "0%", "+2.5%"]
+
+
+def daily_runs(days, products_on):
+    """One run a day at 10:00, the products each saw given by `products_on(day)`."""
+    history = [
+        (
+            {
+                "run_id": f"run-{day}",
+                "started_at": f"2026-09-{1 + day:02d}T10:00:00+00:00",
+                "status": "complete",
+            },
+            products_on(day),
+        )
+        for day in range(days)
+    ]
+    return ReportSnapshot.from_products(
+        history[-1][1],
+        run=history[-1][0],
+        history=history,
+        generated_at=datetime(2026, 9, 1 + days, tzinfo=timezone.utc),
+    )
+
+
+def test_a_store_s_own_other_category_joins_the_small_ones(report_page, tmp_path):
+    """The live itch.io report drew "Other" twice and lost the products really in it."""
+    names = ["Other"] * 3 + [f"Genre {i:02d}" for i in range(11) for _ in range(2)]
+
+    def products(day):
+        listed = [item(str(i), 10 + i) for i in range(len(names))]
+        for product, name in zip(listed, names, strict=True):
+            product.category = name
+        return listed
+
+    page = report_page
+    page.goto(render(tmp_path, daily_runs(2, products)))
+    labels = page.locator("#chart-prices text.cat").all_text_contents()
+    assert labels.count("Other") == 1 and len(labels) == 10
+    assert page.locator("#chart-prices circle.dot").count() == len(names)
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_chart_dates_do_not_overlap(report_page, tmp_path, width):
+    """With two runs on one day, the last two dates were printed over each other."""
+    snapshot = daily_runs(10, lambda day: [item("A", 10 + day)])
+    snapshot.context["timeline"]["runs"][1]["started_at"] = "2026-09-01T18:00:00Z"
+    page = report_page
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(render(tmp_path, snapshot))
+    boxes = page.evaluate(
+        """[...document.querySelectorAll('#chart-changes text[text-anchor="middle"]')]
+            .map(t => t.getBoundingClientRect()).map(b => [b.left, b.right])"""
+    )
+    assert len(boxes) >= 3
+    assert all(a[1] < b[0] for a, b in zip(boxes, boxes[1:], strict=False)), boxes
+    assert boxes[-1][1] <= width
+
+
+def test_older_missing_products_are_listed_on_request(report_page, tmp_path):
+    page = report_page
+    page.goto(render(tmp_path, daily_runs(5, lambda day: [item("kept", 5), item(f"day-{day}", 9)])))
+    notes = page.locator("#notes")
+    expect(notes.locator("li:visible", has_text="last seen on")).to_have_count(2)
+    expect(notes).to_contain_text("1 last seen on 4 Sep in the runs shown: Product day-3.")
+    notes.get_by_role("button", name="Show products last seen in 2 earlier runs").click()
+    expect(notes.locator("li:visible", has_text="last seen on")).to_have_count(4)
+    expect(notes.get_by_role("button")).to_have_count(0)

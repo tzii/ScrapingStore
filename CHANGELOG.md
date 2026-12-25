@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **The report is quieter.** Fewer rules, no gradient, no accent borders or decorative icons, square bars, and each fact said once. The product table starts about 80-110 px higher on a desktop. Notes list the products last seen in the two newest runs, and the rest on request. Filters, search, hover crosshairs, CSV export and themes work as before.
+
+### Fixed
+- **A store's own "Other" category is no longer lost.** With more than ten categories, the price chart drew "Other" twice and left out the products really in it.
+- **Chart dates no longer overlap** when a day has more than one run.
+- **A product seen in one run only shows no price change** instead of a dash that means "unchanged".
+
 ## [3.1.1] - 2026-12-22
 
 ### Fixed
