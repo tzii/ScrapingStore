@@ -2,6 +2,8 @@
 Tests for the DatabaseManager module.
 """
 
+from datetime import datetime, timezone
+
 from models import Product
 
 
@@ -39,6 +41,42 @@ def test_upsert_updates_all_mutable_fields(db_manager):
     assert saved.image_url == "new.jpg"
     assert saved.category == "New"
     assert saved.rating == 4.5
+
+
+def test_one_save_applies_its_rows_in_order_and_never_rewinds(db_manager):
+    """All rows go to SQLite in one statement: each must still be judged on its own."""
+
+    def seen(source_id, price, day, **fields):
+        return Product(
+            name=f"Product {source_id}",
+            source_id=source_id,
+            source_url="http://test.com",
+            price=price,
+            scraped_at=datetime(2026, 9, day, tzinfo=timezone.utc),
+            **fields,
+        )
+
+    db_manager.save_products([seen("newer", 10.0, 5), seen("older", 10.0, 5, categories=["RPG"])])
+    db_manager.save_products(
+        [
+            seen("newer", None, 6),
+            seen("older", 99.0, 4),
+            seen("added", 0.0, 6, categories=["Action", "RPG"]),
+            seen("twice", 1.0, 6),
+            seen("twice", 2.0, 6),
+        ]
+    )
+
+    saved = {p.source_id: p for p in db_manager.get_all_products()}
+    assert {key: p.price for key, p in saved.items()} == {
+        "newer": None,
+        "older": 10.0,
+        "added": 0.0,
+        "twice": 2.0,
+    }
+    assert saved["newer"].price_status == "missing"
+    assert saved["older"].categories == ["RPG"]
+    assert saved["added"].categories == ["Action", "RPG"]
 
 
 def test_get_products_df(db_manager):

@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - **The report is quieter.** Fewer rules, no gradient, no accent borders or decorative icons, square bars, and each fact said once. The product table starts about 80-110 px higher on a desktop. Notes list the products last seen in the two newest runs, and the rest on request. Filters, search, hover crosshairs, CSV export and themes work as before.
+- **Saving a run is faster.** The catalog is updated with one prepared statement for all products instead of a new one per product. The saved rows are the same.
 
 ### Fixed
 - **A store's own "Other" category is no longer lost.** With more than ten categories, the price chart drew "Other" twice and left out the products really in it.
