@@ -255,18 +255,22 @@ class DatabaseManager:
 
     @staticmethod
     def _upsert_products(connection: Connection, products: Sequence[Product]) -> None:
+        if not products:
+            return
+        rows = []
         for product in products:
             values = product.model_dump(exclude={"id"})
             values["scraped_at"] = as_utc(product.scraped_at)
-            statement = insert(Product).values(**values)
-            statement = statement.on_conflict_do_update(
-                index_elements=["source_key"],
-                set_={
-                    key: getattr(statement.excluded, key) for key in values if key != "source_key"
-                },
-                where=col(Product.scraped_at) <= statement.excluded.scraped_at,
-            )
-            connection.execute(statement)
+            rows.append(values)
+        # One statement for every row: SQLAlchemy compiles it once, and SQLite still applies
+        # the rows one after another, in order.
+        statement = insert(Product)
+        statement = statement.on_conflict_do_update(
+            index_elements=["source_key"],
+            set_={key: getattr(statement.excluded, key) for key in rows[0] if key != "source_key"},
+            where=col(Product.scraped_at) <= statement.excluded.scraped_at,
+        )
+        connection.execute(statement, rows)
 
     @staticmethod
     def _newest_first() -> Tuple[Any, Any, Any]:
