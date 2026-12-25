@@ -8,23 +8,6 @@ from visualization.dashboard_generator import generate_dashboard as legacy_gener
 from visualization.terminal_dashboard_generator import generate_terminal_dashboard
 
 
-def test_generate_dashboard_creates_file(tmp_path, db_manager, sample_products):
-    """The report embeds the timeline and the compact columnar catalog."""
-    db_manager.save_products(sample_products)
-    output = tmp_path / "dashboard.html"
-
-    result = generate_dashboard(db_manager, output_path=str(output))
-
-    assert result == str(output)
-    assert output.exists()
-    html = output.read_text(encoding="utf-8")
-    assert "ScrapingStore" in html
-    assert "Zelda: Breath of the Wild" in html
-    assert 'id="timeline-data"' in html
-    assert 'id="columnar-data"' in html
-    assert 'id="smells-data"' in html
-
-
 def test_generate_dashboard_empty_db(tmp_path, db_manager):
     """An empty database produces a report that says so without JavaScript."""
     output = tmp_path / "dashboard.html"

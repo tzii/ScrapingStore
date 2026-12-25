@@ -18,11 +18,16 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+
+      # The tests only launch headless Chromium; the runner image has the libraries it needs.
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-          python -m playwright install --with-deps chromium
+          uv pip install --system -e ".[dev]"
+          python -m playwright install --only-shell chromium
 
       - name: Lint with Ruff
         run: ruff check scrapingstore tests scripts
@@ -34,7 +39,9 @@ jobs:
         run: mypy scrapingstore
 
       - name: Test with pytest (including real Chromium browser suite)
-        run: pytest --run-browser --cov=scrapingstore --cov-report=term-missing --durations=25
+        env:
+          COVERAGE_CORE: sysmon # Python 3.12+; the default tracer doubles the test time
+        run: pytest -n auto --run-browser --cov=scrapingstore --cov-report=term-missing --durations=25
 
   wheel-install:
     runs-on: ${{ matrix.os }}

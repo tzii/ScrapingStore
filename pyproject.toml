@@ -35,6 +35,7 @@ pandas = [
 dev = [
     "pytest>=8.0",
     "pytest-cov",
+    "pytest-xdist>=3.6",
     "hypothesis>=6.100",
     "ruff>=0.17.7,<0.18",
     "mypy>=1.10",

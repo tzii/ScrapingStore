@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -12,14 +13,25 @@ import pytest
 
 from scrapingstore.ledger.database import HISTORY_VERSION, DatabaseManager
 from scrapingstore.ledger.models import Product
-from scrapingstore.sources.oxylabs import OxylabsAdapter
+from scrapingstore.sources.oxylabs import OxylabsAdapter, parse_detail_availability
 from scrapingstore.sources.results import clean_products
 from scrapingstore.transport.details import collect_detail_stock
 from scripts.export_raw_pages import export
 from scripts.sandbox_control import control
 from tests.test_sandbox_ground_truth import FIXTURES, FixtureSession, _listing_run
 
+_parse_detail = lru_cache(maxsize=None)(parse_detail_availability)
 DAY_ONE = datetime(2026, 12, 11, 7, 23, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _parse_each_detail_page_once(monkeypatch):
+    """These tests collect the same 64 saved pages again and again. Each distinct page is
+    parsed once: the parser is a pure function of the page and is checked field by field in
+    test_sandbox_ground_truth.py. A page whose bytes changed is parsed anew."""
+    monkeypatch.setattr(
+        OxylabsAdapter, "parse_detail_availability", lambda self, content: _parse_detail(content)
+    )
 
 
 @pytest.fixture

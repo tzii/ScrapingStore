@@ -20,7 +20,7 @@ mypy scrapingstore
 pytest --run-browser --cov=scrapingstore
 ```
 
-`pre-commit run --all-files` runs Ruff, Ruff's formatter and mypy with the same versions CI uses. Without `--run-browser`, pytest skips the real-Chromium report tests.
+`pre-commit run --all-files` runs Ruff, Ruff's formatter and mypy with the same versions CI uses. Without `--run-browser`, pytest skips the real-Chromium report tests. Add `-n auto` to run the tests in parallel, as CI does; on Python 3.12 or newer, `COVERAGE_CORE=sysmon` makes coverage much cheaper.
 
 CI also builds the source and wheel distributions, installs the wheel into fresh environments on Linux and Windows (Python 3.10 and 3.13), and runs `scripts/wheel_smoke.py` outside the checkout. Run that script only after installing the wheel into a clean environment.
 
