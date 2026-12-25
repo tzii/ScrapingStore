@@ -218,7 +218,7 @@ def _build_context(
 
     return {
         "version": __version__,
-        "timestamp": gen_at.strftime("%b %d, %Y • %H:%M"),
+        "timestamp": gen_at.strftime("%d %b %Y, %H:%M"),
         "generated_iso": gen_at.isoformat(timespec="seconds"),
         "scope": "Current stored catalog",
         "collection_label": "Latest collection",
