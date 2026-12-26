@@ -859,6 +859,8 @@ def test_chart_dates_do_not_overlap(report_page, tmp_path, width):
     page = report_page
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(render(tmp_path, snapshot))
+    if width == 390:
+        page.locator("#charts-toggle").click()
     boxes = page.evaluate(
         """[...document.querySelectorAll('#chart-changes text[text-anchor="middle"]')]
             .map(t => t.getBoundingClientRect()).map(b => [b.left, b.right])"""
@@ -898,3 +900,188 @@ def test_only_prices_read_twice_are_called_unchanged(report_page, tmp_path):
         for row in page.locator("#grid tbody tr").all()
     }
     assert changes == {"Product same": "–", "Product read once": "", "Product new": ""}
+
+
+# --- Phones, taps and the keyboard ---
+
+
+@pytest.fixture
+def phone_page(request, tmp_path):
+    """A touch screen without a mouse, 390 px wide."""
+    if not request.config.getoption("--run-browser"):
+        pytest.skip("Use --run-browser to run the browser regressions")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(
+            viewport={"width": 390, "height": 844},
+            has_touch=True,
+            is_mobile=True,
+            reduced_motion="reduce",
+        )
+        page = context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        yield page
+        browser.close()
+        assert errors == [], f"JS page errors: {errors}"
+
+
+def open_file(page, tmp_path, snapshot):
+    render(tmp_path, snapshot)
+    page.goto((tmp_path / "dashboard.html").as_uri())
+
+
+@pytest.mark.parametrize("width", [320, 390])
+def test_a_phone_shows_products_before_the_folded_charts(phone_page, tmp_path, width):
+    page = phone_page
+    page.set_viewport_size({"width": width, "height": 844})
+    open_file(
+        page, tmp_path, daily_runs(3, lambda day: [item(str(i), 10 + day) for i in range(30)])
+    )
+    toggle = page.get_by_role("button", name="Price and stock charts")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(page.locator("#overview")).to_be_hidden()
+    rows = page.locator("#grid tbody tr")
+    expect(rows).to_have_count(12)
+    assert rows.first.bounding_box()["y"] < 844
+    assert toggle.bounding_box()["y"] > rows.last.bounding_box()["y"]
+
+    toggle.tap()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(page.locator("#chart-index")).to_be_visible()
+    drawn = page.evaluate("document.getElementById('chart-index').viewBox.baseVal.width")
+    assert drawn == width - 32
+    assert page.evaluate("document.documentElement.scrollWidth") == width
+
+    page.get_by_role("button", name="Show 18 more").tap()
+    expect(rows).to_have_count(30)
+
+
+def test_a_note_does_not_squeeze_the_name_on_a_phone(phone_page, tmp_path):
+    page = phone_page
+    page.set_viewport_size({"width": 320, "height": 844})
+    open_file(page, tmp_path, three_runs())
+    row = page.locator("#grid tbody tr", has_text="Product G")
+    expect(row.locator(".note")).to_have_text("seen 8 Sep")
+    assert row.locator("a").evaluate("e => e.scrollWidth <= e.clientWidth")
+
+
+def test_the_charts_go_back_above_the_table_on_a_wide_screen(report_page, tmp_path):
+    page = report_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(render(tmp_path, three_runs()))
+    expect(page.locator("#overview")).to_be_hidden()
+    page.set_viewport_size({"width": 1440, "height": 900})
+    expect(page.locator("#overview")).to_be_visible()
+    expect(page.locator("#charts-toggle")).to_be_hidden()
+    page.wait_for_function(
+        "document.getElementById('charts').nextElementSibling.id === 'controls'"
+        " && document.getElementById('chart-index').viewBox.baseVal.width > 300"
+    )
+
+
+def test_taps_open_and_close_the_details(phone_page, tmp_path):
+    page = phone_page
+    open_file(page, tmp_path, three_runs())
+    tip = page.locator("#tip")
+    cell = page.locator("#grid tbody tr", has_text="Product C").locator('td[data-i="2"]')
+    cell.tap()
+    expect(tip).to_be_visible()
+    expect(tip).to_contain_text("the run it changed in is unknown")
+    cell.tap()
+    expect(tip).to_be_hidden()
+    # A blank cell is a product the run did not see, not one that did not change.
+    page.locator("#grid tbody tr", has_text="Product G").locator('td[data-i="2"]').tap()
+    expect(tip).to_contain_text("15 Sep: not seen")
+    page.locator("#facts").tap()
+    expect(tip).to_be_hidden()
+
+    page.locator("#charts-toggle").tap()
+    page.locator('#chart-changes rect.band[data-i="2"]').tap(force=True)
+    expect(tip).to_contain_text("1 dropped, 1 rose since the previous run")
+    expect(page.locator('#chart-stock rect.band.on[data-i="2"]')).to_have_count(1)
+    page.locator("#chart-prices circle.dot").first.tap(force=True)
+    expect(tip).to_contain_text("in stock")
+    box = tip.bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= 390
+
+
+def test_the_table_is_read_with_the_arrow_keys(report_page, tmp_path):
+    page = report_page
+    page.goto(render(tmp_path, three_runs()))
+    tip = page.locator("#tip")
+    page.locator("#csv").focus()
+    page.keyboard.press("Tab")
+    focused = page.locator("#grid :focus")
+    expect(focused).to_have_attribute("href", "https://example.test/products/A")
+    assert focused.evaluate("e => getComputedStyle(e).outlineStyle") == "solid"
+    expect(tip).to_contain_text("Use the arrow keys to see more")
+    for _ in range(3):
+        page.keyboard.press("ArrowRight")
+    expect(focused).to_have_attribute("aria-describedby", "tip")
+    expect(tip).to_contain_text("Down €5.00 from 8 Sep")
+    page.keyboard.press("ArrowRight")
+    expect(tip).to_contain_text("Down €5.00 from the first price seen")
+    page.keyboard.press("Escape")
+    expect(tip).to_be_hidden()
+    page.keyboard.press("Enter")
+    expect(tip).to_be_visible()
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("ArrowUp")
+    expect(tip).to_contain_text("Status: complete")
+    # One tab stop: the next one is below the table.
+    page.keyboard.press("Tab")
+    expect(page.locator("#more button")).to_be_focused()
+    expect(tip).to_be_hidden()
+
+
+def test_charts_are_read_with_the_arrow_keys(report_page, tmp_path):
+    page = report_page
+    page.goto(render(tmp_path, three_runs()))
+    tip = page.locator("#tip")
+    page.locator('#lede button[data-ev="unseen"]').focus()
+    page.keyboard.press("Tab")
+    expect(page.locator('#chart-index [data-i="2"]:focus')).to_have_count(1)
+    page.keyboard.press("Tab")
+    band = page.locator("#chart-changes :focus")
+    expect(band).to_have_attribute("data-i", "2")
+    expect(tip).to_contain_text("1 dropped, 1 rose since the previous run")
+    page.keyboard.press("Home")
+    expect(band).to_have_attribute("aria-label", "1 Sep. First run, nothing to compare")
+    expect(tip).to_contain_text("First run, nothing to compare")
+    expect(page.locator('#chart-stock rect.band.on[data-i="0"]')).to_have_count(1)
+    page.keyboard.press("Space")
+    expect(tip).to_be_hidden()
+
+    page.locator("#chart-prices circle.dot").first.focus()
+    page.keyboard.press("ArrowRight")
+    expect(tip).to_contain_text("Product A")
+    page.locator('#chart-restock [tabindex="0"]').focus()
+    expect(tip).to_contain_text("came back in stock")
+
+
+def test_focus_survives_the_button_that_was_used(report_page, tmp_path):
+    page = report_page
+    page.goto(render(tmp_path, three_runs()))
+    drop = page.locator('#lede button[data-ev="drop"]')
+    drop.press("Enter")
+    expect(drop).to_be_focused()
+    page.get_by_role("button", name="Show all changes").press("Enter")
+    expect(drop).to_be_focused()
+    page.locator("#more button").press("Enter")
+    expect(page.get_by_role("button", name="Hide the 1 products")).to_be_focused()
+
+
+def test_without_javascript_the_report_says_so(request, tmp_path):
+    if not request.config.getoption("--run-browser"):
+        pytest.skip("Use --run-browser to run the browser regressions")
+    render(tmp_path, three_runs())
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(java_script_enabled=False)
+        page.goto((tmp_path / "dashboard.html").as_uri())
+        expect(page.locator("noscript p")).to_be_visible()
+        # No control that would do nothing.
+        assert page.locator("button:visible, input:visible, select:visible").count() == 0
+        expect(page.get_by_role("link", name="Made by tzii")).to_be_visible()
+        browser.close()
