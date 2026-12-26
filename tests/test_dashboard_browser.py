@@ -1085,3 +1085,110 @@ def test_without_javascript_the_report_says_so(request, tmp_path):
         assert page.locator("button:visible, input:visible, select:visible").count() == 0
         expect(page.get_by_role("link", name="Made by tzii")).to_be_visible()
         browser.close()
+
+
+# --- Review of the phone and keyboard changes ---
+
+
+def _resize(page, width):
+    page.set_viewport_size({"width": width, "height": 844})
+    page.wait_for_timeout(300)  # the report redraws 120 ms after the last resize
+
+
+def test_a_resize_keeps_the_focus_and_its_tooltip(report_page, tmp_path):
+    page = report_page
+    page.goto(render(tmp_path, three_runs()))
+    tip = page.locator("#tip")
+    page.keyboard.press("Tab")
+    for chart in ("chart-index", "chart-restock"):
+        page.locator(f'#{chart} [tabindex="0"]').focus()
+        _resize(page, 1300)
+        expect(page.locator(f"#{chart} :focus")).to_have_count(1)
+        expect(tip).to_be_visible()
+        _resize(page, 1440)
+    # A run heading stays the table's tab stop.
+    page.locator('#grid [tabindex="0"]').focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowUp")
+    _resize(page, 1300)
+    expect(page.locator('#grid th[data-run="0"]')).to_be_focused()
+    # Across the breakpoint the charts fold, and the button stands in for them.
+    page.locator('#chart-index [tabindex="0"]').focus()
+    _resize(page, 390)
+    expect(page.locator("#charts-toggle")).to_be_focused()
+    _resize(page, 360)
+    expect(page.locator("#charts-toggle")).to_be_focused()
+    _resize(page, 1440)
+    expect(page.locator("#chart-index :focus")).to_have_count(1)
+
+
+def test_a_focused_product_is_not_under_the_sticky_heading(report_page, tmp_path):
+    page = report_page
+    page.set_viewport_size({"width": 1440, "height": 500})
+    runs = daily_runs(3, lambda day: [item(str(i), 10 + day) for i in range(40)])
+    page.goto(render(tmp_path, runs))
+    page.locator('#grid [tabindex="0"]').focus()
+    for key, times in (("ArrowDown", 30), ("ArrowUp", 20)):
+        for _ in range(times):
+            page.keyboard.press(key)
+    top = page.locator("#grid :focus").bounding_box()["y"]
+    head = page.locator("#grid thead").evaluate("e => e.getBoundingClientRect().bottom")
+    assert top >= head
+
+
+def test_a_tapped_tooltip_closes_when_its_cell_or_focus_is_gone(phone_page, tmp_path):
+    page = phone_page
+    open_file(page, tmp_path, daily_runs(20, lambda day: [item("A", 10 + day)]))
+    tip = page.locator("#tip")
+    page.locator("#tablewrap").evaluate("e => { e.scrollLeft = 500; }")
+    page.locator('#grid td[data-i="10"]').tap()
+    expect(tip).to_be_visible()
+    # Under the sticky product name, though still inside the scrolling table.
+    page.evaluate(
+        """() => {
+          const wrap = document.getElementById('tablewrap');
+          const cell = document.querySelector('#grid td[data-i="10"]');
+          wrap.scrollLeft = cell.offsetLeft - 60;
+        }"""
+    )
+    expect(tip).to_be_hidden()
+    name = page.locator("#grid tbody td.name")
+    name.tap(position={"x": 140, "y": 20})
+    expect(tip).to_be_visible()
+    page.keyboard.press("Tab")
+    expect(tip).to_be_hidden()
+
+
+@pytest.mark.parametrize("width", [320, 390])
+def test_narrow_headings_and_price_labels_are_not_cut_off(report_page, tmp_path, width):
+    def products(day):
+        listed = [item(str(i), 1000 + i * 60) for i in range(20)]
+        for product in listed:
+            product.currency = "USD"
+        return listed
+
+    snapshot = daily_runs(6, products)
+    snapshot.context["timeline"]["runs"][5]["status"] = "degraded"  # reads "100% read"
+    page = report_page
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(render(tmp_path, snapshot))
+    assert page.locator("#grid th .sub").evaluate("e => e.scrollWidth <= e.clientWidth")
+    edges = page.locator("#chart-prices text").evaluate_all(
+        "els => els.map(e => e.getBoundingClientRect()).map(b => [b.left, b.right])"
+    )
+    assert min(left for left, _ in edges) >= 8 and max(right for _, right in edges) <= width
+
+
+def test_clearing_a_filter_keeps_the_place(report_page, tmp_path):
+    page = report_page
+    page.set_viewport_size({"width": 1440, "height": 500})
+    page.goto(render(tmp_path, three_runs()))
+    drop = page.locator('#lede button[data-ev="drop"]')
+    clear = page.get_by_role("button", name="Show all changes")
+    drop.click()
+    page.evaluate("scrollTo(0, 300)")
+    clear.click()
+    assert page.evaluate("scrollY") == 300
+    drop.click()
+    clear.press("Escape")
+    expect(drop).to_be_focused()

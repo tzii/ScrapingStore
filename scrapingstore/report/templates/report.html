@@ -447,7 +447,8 @@ table.grid {
   transition: background-color 140ms var(--ease);
 }
 /* A cell reached with the keyboard is not left under the sticky heading or name. */
-.grid td, .grid th { scroll-margin: 56px 0 8px var(--name-w, 0); }
+.grid td, .grid th, .grid td.name a { scroll-margin: calc(var(--head-h, 56px) + 4px) 0 8px; }
+.grid td:not(.name), .grid th:not(.name) { scroll-margin-left: var(--name-w, 0); }
 .grid tbody tr:last-child td { border-bottom-color: var(--hair); }
 .grid tbody tr:hover td { background: var(--row-hover); }
 .grid tbody tr:hover td.name { background: var(--row-hover); }
@@ -1015,9 +1016,12 @@ footer .linkbtn:hover { color: var(--ink); }
   // The table opens at the latest run and stays there until the reader scrolls back.
   var atLatest = true;
   function sizeTable() {
-    var wrap = $('tablewrap'), minWidth = nameWidth() + runs.length * 64 + (multi ? 86 : 0);
+    // "100% read" under a date needs more room than a price.
+    var runWidth = runs.some(function (r) { return r.status === 'degraded'; }) ? 84 : 64;
+    var wrap = $('tablewrap'), minWidth = nameWidth() + runs.length * runWidth + (multi ? 86 : 0);
     $('grid').style.minWidth = minWidth + 'px';
     $('grid').style.setProperty('--name-w', nameWidth() + 'px');
+    $('grid').style.setProperty('--head-h', $('grid').tHead.offsetHeight + 'px');
     wrap.classList.toggle('scroll', minWidth > wrap.clientWidth);
     if (atLatest) wrap.scrollLeft = wrap.scrollWidth;
   }
@@ -1031,7 +1035,7 @@ footer .linkbtn:hover { color: var(--ink); }
     shown = all.slice(0, (NARROW.matches ? FIRST_NARROW : PAGE) + state.pages * PAGE);
     renderLede();
     var grid = $('grid'), focused = grid.contains(document.activeElement);
-    hideTip();
+    if (tipMark && grid.contains(tipMark)) hideTip();
     var tbodyCls = animateTable && !REDUCED_MOTION ? ' class="swap"' : '';
     grid.innerHTML = headHtml() + '<tbody' + tbodyCls + '>' + shown.map(rowHtml).join('') + '</tbody>';
     if (!all.length) {
@@ -1421,10 +1425,16 @@ footer .linkbtn:hover { color: var(--ink); }
   }
 
   // Moved rather than reordered in CSS, so that Tab follows what the page shows.
+  // Moving drops the focus, so it is put back, or on what is shown in place of its element.
   function placeCharts() {
-    if (NARROW.matches) $('more').after($('charts'));
-    else $('controls').before($('charts'));
+    var charts = $('charts'), focused = charts.contains(document.activeElement) ? document.activeElement : null;
+    if (NARROW.matches) $('more').after(charts);
+    else $('controls').before(charts);
+    if (!focused) return;
+    if (!focused.getClientRects().length) focused = NARROW.matches ? $('charts-toggle') : charts.querySelector('[tabindex="0"]');
+    focused.focus();
   }
+  NARROW.addEventListener('change', placeCharts);
   $('charts-toggle').addEventListener('click', function () {
     this.setAttribute('aria-expanded', String(this.getAttribute('aria-expanded') !== 'true'));
     drawOverview(false);  // hidden charts have no width to be drawn to
@@ -1524,15 +1534,15 @@ footer .linkbtn:hover { color: var(--ink); }
     });
     var axisY = yCur + 4, s = rowsSvg;
     s += '<line class="axis" x1="' + x0 + '" x2="' + x1 + '" y1="' + axisY + '" y2="' + axisY + '"/>';
-    // Every n-th price when the labels would touch, the last one kept inside the chart.
+    // Every n-th price when the labels would touch, the first and last kept inside the chart.
     var labels = [];
     for (var t = lo; t <= hi + 1e-9; t += tick) labels.push({ x: x(t), text: axisMoney(round2(t)) });
     var labelPx = Math.max.apply(null, labels.map(function (l) { return l.text.length; })) * CHAR;
-    var pulledIn = Math.max(0, x1 - (W - labelPx / 2));
+    var pulledIn = Math.max(0, x1 - (W - labelPx / 2)) + Math.max(0, labelPx / 2 - x0);
     var every = Math.ceil((labelPx + 8 + pulledIn) * (labels.length - 1) / (x1 - x0));
     labels.forEach(function (l, k) {
       if (k % every) return;
-      s += '<text x="' + Math.min(l.x, W - labelPx / 2) + '" y="' + (axisY + 17) + '" aria-hidden="true" text-anchor="middle">' + esc(l.text) + '</text>';
+      s += '<text x="' + Math.max(labelPx / 2, Math.min(l.x, W - labelPx / 2)) + '" y="' + (axisY + 17) + '" aria-hidden="true" text-anchor="middle">' + esc(l.text) + '</text>';
     });
     var med = median(sorted);
     if (med >= lo && med <= hi) {
@@ -1806,7 +1816,7 @@ footer .linkbtn:hover { color: var(--ink); }
   // The table is one tab stop too: a cell, or the link in it.
   function stopIn(cell) { return cell.querySelector('a') || cell; }
   function syncGridStop(focus) {
-    var grid = $('grid'), tr = grid.querySelector('tr[data-r="' + gridStop.r + '"]') || grid.querySelector('tr[data-r]') || grid.rows[0];
+    var grid = $('grid'), tr = (gridStop.r === 'head' && grid.rows[0]) || grid.querySelector('tr[data-r="' + gridStop.r + '"]') || grid.querySelector('tr[data-r]') || grid.rows[0];
     var el = stopIn(tr.cells[Math.min(gridStop.col, tr.cells.length - 1)]);
     el.tabIndex = 0;
     if (focus) el.focus({ preventScroll: true });
@@ -1817,7 +1827,7 @@ footer .linkbtn:hover { color: var(--ink); }
     el.focus({ preventScroll: !!still });
   }
   function focusCell(cell, still) {
-    gridStop = { r: cell.parentElement.dataset.r, col: cell.cellIndex };
+    gridStop = { r: cell.parentElement.dataset.r || 'head', col: cell.cellIndex };
     focusMark($('grid').querySelectorAll('[tabindex="0"]'), stopIn(cell), still);
   }
   function step(list, i, key) {
@@ -1878,7 +1888,7 @@ footer .linkbtn:hover { color: var(--ink); }
     });
     widget.parentElement.addEventListener('focusout', function (e) {
       e.target.removeAttribute('aria-describedby');
-      if (tipMark === e.target) hideTip();
+      if (tipMark && tipMark.contains(e.target)) hideTip();
     });
     widget.addEventListener('keydown', function (e) {
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
@@ -1893,9 +1903,15 @@ footer .linkbtn:hover { color: var(--ink); }
   // A tooltip shown by a tap or the keyboard follows its mark, and closes when it scrolls away.
   document.addEventListener('scroll', function () {
     if (!tipMark || !tipAnchored) return;
-    var box = tipMark.getBoundingClientRect(), wrap = tipMark.ownerSVGElement ? null : $('tablewrap').getBoundingClientRect();
-    var x = (box.left + box.right) / 2;
-    if (box.bottom < 0 || box.top > window.innerHeight || (wrap && (x < wrap.left || x > wrap.right))) hideTip();
+    var box = tipMark.getBoundingClientRect(), x = (box.left + box.right) / 2, top = 0, left = 0, right = window.innerWidth;
+    if (!tipMark.ownerSVGElement) {
+      // The sticky heading and product names cover what scrolls under them.
+      var wrap = $('tablewrap').getBoundingClientRect();
+      left = wrap.left + (tipMark.closest('.name') ? 0 : nameWidth());
+      right = wrap.right;
+      if (tipMark.closest('tbody')) top = $('grid').tHead.getBoundingClientRect().bottom;
+    }
+    if (box.bottom < Math.max(0, top) || box.top > window.innerHeight || x < left || x > right) hideTip();
     else anchorTip();
   }, { capture: true, passive: true });
 
@@ -1947,7 +1963,7 @@ footer .linkbtn:hover { color: var(--ink); }
     if (e.target.closest('[data-clear]')) {
       var ev = state.ev;
       state.ev = null; state.pages = 0; render(true);
-      $('lede').querySelector('[data-ev="' + ev + '"]').focus();
+      $('lede').querySelector('[data-ev="' + ev + '"]').focus({ preventScroll: e.detail > 0 });  // a click stays where it was
     }
     var toggle = e.target.closest('[data-all]');
     if (toggle) {
@@ -1968,7 +1984,9 @@ footer .linkbtn:hover { color: var(--ink); }
     if (e.key === '/' && !typing) { e.preventDefault(); qEl.focus(); }
     else if (e.key === 'Escape' && tipMark && !typing) hideTip();
     else if (e.key === 'Escape' && (state.q || state.ev)) {
+      var cleared = $('status').contains(document.activeElement) && state.ev;
       qEl.value = ''; state.q = ''; state.ev = null; state.pages = 0; qEl.blur(); render(true);
+      if (cleared) $('lede').querySelector('[data-ev="' + cleared + '"]').focus();
     }
   });
 
@@ -1976,10 +1994,11 @@ footer .linkbtn:hover { color: var(--ink); }
   function drawAll(initial) {
     var animOv = !!initial && !anim.overview;
     if (animOv) anim.overview = true;
-    placeCharts();
+    if (initial) placeCharts();
     drawOverview(animOv);
     drawRestock(false);
     render(false);
+    if (tipMark && tipAnchored) anchorTip();
   }
   // A phone also resizes when its address bar or keyboard slides in; only the width matters.
   var drawnWidth = window.innerWidth;
