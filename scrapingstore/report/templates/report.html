@@ -1426,8 +1426,12 @@ footer .linkbtn:hover { color: var(--ink); }
 
   // Moved rather than reordered in CSS, so that Tab follows what the page shows.
   // Moving drops the focus, so it is put back, or on what is shown in place of its element.
+  // The browser may already have dropped it, when the new width hides that element.
+  var chartFocus = null;
+  document.addEventListener('focusin', function (e) { chartFocus = $('charts').contains(e.target) ? e.target : null; });
+  document.addEventListener('pointerdown', function () { chartFocus = null; }, true);
   function placeCharts() {
-    var charts = $('charts'), focused = charts.contains(document.activeElement) ? document.activeElement : null;
+    var charts = $('charts'), focused = chartFocus;
     if (NARROW.matches) $('more').after(charts);
     else $('controls').before(charts);
     if (!focused) return;

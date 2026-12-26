@@ -1120,6 +1120,15 @@ def test_a_resize_keeps_the_focus_and_its_tooltip(report_page, tmp_path):
     expect(page.locator("#charts-toggle")).to_be_focused()
     _resize(page, 1440)
     expect(page.locator("#chart-index :focus")).to_have_count(1)
+    # The browser may drop the focus of what the new width hides before the report hears of it.
+    for width, focused in ((390, "#charts-toggle:focus"), (1440, "#chart-index :focus")):
+        page.evaluate("document.activeElement.blur()")
+        _resize(page, width)
+        expect(page.locator(focused)).to_have_count(1)
+    # A reader who clicked elsewhere is not brought back.
+    page.locator("#facts").click()
+    _resize(page, 390)
+    assert page.evaluate("document.activeElement === document.body")
 
 
 def test_a_focused_product_is_not_under_the_sticky_heading(report_page, tmp_path):
