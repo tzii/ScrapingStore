@@ -6,9 +6,15 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - **The report is quieter.** Fewer rules, no gradient, no accent borders or decorative icons, square bars, and each fact said once. The product table starts about 80-110 px higher on a desktop. Notes list the products last seen in the two newest runs, and the rest on request. Filters, search, hover crosshairs, CSV export and themes work as before.
+- **On a phone, the products come before the charts.** Below 760 px the charts per run follow the table, folded behind one button, and the table starts with 12 products. In the demo the first product is 584 px down a 390 px wide screen instead of 1,287 px. Wide screens keep the charts on top.
+- **Chart labels are larger** (13 px instead of 11.5 px); labels that would touch are thinned out.
+- The report's footer links to the project.
 - **Saving a run is faster.** The catalog is updated with one prepared statement for all products instead of a new one per product. The saved rows are the same.
 
 ### Fixed
+- **The report's details no longer need a mouse.** What the tooltips say about a price, a run or a chart also opens with a tap, or with Tab and the arrow keys; Escape closes it. The table and each chart are one tab stop each: product links are reached with the arrow keys. A blank cell now says that the run did not see the product.
+- **Keyboard focus is kept** when a filter, "Show more" or a resize redraws the report.
+- **Without JavaScript the report shows no dead controls**, only the note that it needs JavaScript.
 - **A store's own "Other" category is no longer lost.** With more than ten categories, the price chart drew "Other" twice and left out the products really in it.
 - **Chart dates no longer overlap** when a day has more than one run.
 - **A product seen in one run only shows no price change** instead of a dash that means "unchanged".
