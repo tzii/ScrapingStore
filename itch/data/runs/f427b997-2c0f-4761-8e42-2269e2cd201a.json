@@ -1,0 +1,101 @@
+{
+  "run_id": "f427b997-2c0f-4761-8e42-2269e2cd201a",
+  "short_id": "f427b997",
+  "status": "complete",
+  "source_name": "itch",
+  "source_url": "https://itch.io/games/top-sellers.xml",
+  "scraper_type": "static",
+  "scope": {
+    "requested_pages": 2,
+    "description": "first 2 pages"
+  },
+  "started_at": "2026-12-28T17:54:04.804729+00:00",
+  "finished_at": "2026-12-28T17:54:08.966018+00:00",
+  "stop_reason": "page_limit",
+  "parser_version": "3.1",
+  "pages_attempted": 2,
+  "pages_succeeded": 2,
+  "pages_failed": 0,
+  "pages_partial": 0,
+  "pages_outside_scope": 0,
+  "products_parsed": 72,
+  "products_accepted": 72,
+  "rejected_cards": 0,
+  "missing_prices": 0,
+  "weak_identities": 0,
+  "total_bytes": 62292,
+  "avg_page_ms": 99.16,
+  "errors": [],
+  "degraded_reasons": [],
+  "configuration": {
+    "page_budget": 200,
+    "run_timeout": 600.0,
+    "max_attempts": 4,
+    "timeout": 30.0,
+    "delay": 2.0,
+    "adapter": "itch",
+    "delay_policy": "per-host sliding window",
+    "robots_txt": {
+      "checked": true,
+      "url": "https://itch.io/robots.txt",
+      "note": "robots.txt parsed",
+      "crawl_delay": null
+    }
+  },
+  "pages": [
+    {
+      "page": 1,
+      "url": "https://itch.io/games/top-sellers.xml",
+      "status": "success",
+      "products": 36,
+      "rejected_cards": 0,
+      "attempts": 1,
+      "http_status": 200,
+      "elapsed_ms": 111.81,
+      "bytes_received": 31448,
+      "source_end": false,
+      "outside_scope": false,
+      "fingerprint": "bbd0829a2c66bcbfc3ff46cc756372df40b9c1da20ad7221af02e4a834e90046",
+      "content_sha256": "6a373127b484304917419c79614abe5d978114cf6d73610c3629e1449a479cd0",
+      "raw_blob_sha256": "6a373127b484304917419c79614abe5d978114cf6d73610c3629e1449a479cd0",
+      "errors": []
+    },
+    {
+      "page": 2,
+      "url": "https://itch.io/games/top-sellers.xml?page=2",
+      "status": "success",
+      "products": 36,
+      "rejected_cards": 0,
+      "attempts": 1,
+      "http_status": 200,
+      "elapsed_ms": 86.5,
+      "bytes_received": 30844,
+      "source_end": false,
+      "outside_scope": false,
+      "fingerprint": "17284eda76a5e6d1b291320c4ea5b36f7ca196ee761880b3e8bbf8e5196b68ed",
+      "content_sha256": "6c5c2f2c18d286356e3540c44c490849b58f86610d7f7aa1ce0b8738c69cf7bf",
+      "raw_blob_sha256": "6c5c2f2c18d286356e3540c44c490849b58f86610d7f7aa1ce0b8738c69cf7bf",
+      "errors": []
+    }
+  ],
+  "quality_gate": {
+    "passed": true,
+    "status": "ok",
+    "metrics": {
+      "count": 72.0,
+      "known_price_rate": 1.0,
+      "known_availability_rate": 0.0,
+      "real_image_rate": 1.0,
+      "strong_identity_rate": 1.0,
+      "category_rate": 0.9861
+    },
+    "baseline": {
+      "known_price_rate": 1.0,
+      "real_image_rate": 1.0,
+      "strong_identity_rate": 1.0,
+      "known_availability_rate": 0.0
+    },
+    "reasons": []
+  },
+  "history_version": 1
+}
