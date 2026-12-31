@@ -395,6 +395,22 @@ def test_live_server_serves_report_and_status(tmp_path):
         db.close()
 
 
+def test_doctor_checks_the_actual_headless_browser(request, tmp_path, monkeypatch):
+    if not request.config.getoption("--run-browser"):
+        pytest.skip("Use --run-browser")
+    monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0, result.output
+    assert "Headless " in result.output
+
+    # A missing executable should be actionable, while static collection still works.
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "empty"))
+    missing = runner.invoke(app, ["doctor"])
+    assert missing.exit_code == 0, missing.output
+    assert "Launch failed" in missing.output and "WARN" in missing.output
+
+
 def test_cli_doctor_and_demo_smoke(tmp_path, monkeypatch):
     monkeypatch.setenv("SCRAPINGSTORE_HOME", str(tmp_path))
     monkeypatch.delenv("DATA_DIR", raising=False)

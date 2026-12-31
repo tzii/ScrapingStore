@@ -43,7 +43,7 @@ from scrapingstore.sources.results import (
     clean_products,
 )
 from scrapingstore.transport.archive import reparse_run
-from scrapingstore.transport.browser import BrowserScraper
+from scrapingstore.transport.browser import NO_NETWORK_ARGS, BrowserScraper
 from scrapingstore.transport.collector import AutoScraper, BaseScraper
 from scrapingstore.transport.details import (
     collect_detail_stock,
@@ -878,18 +878,15 @@ def doctor(
         from playwright.sync_api import sync_playwright
 
         with sync_playwright() as pw:
-            exe = Path(pw.chromium.executable_path)
-            checks.append(
-                (
-                    "Playwright Chromium",
-                    str(exe)
-                    if exe.exists()
-                    else "Not installed (run: playwright install chromium)",
-                    "OK" if exe.exists() else "WARN",
-                )
-            )
+            # executable_path points to full Chrome even for a working --only-shell install.
+            # Exercise the collector's actual launcher without navigating or contacting a site.
+            with pw.chromium.launch(headless=True, args=NO_NETWORK_ARGS, timeout=10_000) as browser:
+                checks.append(("Playwright Chromium", f"Headless {browser.version}", "OK"))
     except Exception as exc:
-        checks.append(("Playwright Chromium", f"Unavailable ({type(exc).__name__})", "WARN"))
+        detail = (
+            f"Launch failed ({type(exc).__name__}). Check playwright install --only-shell chromium"
+        )
+        checks.append(("Playwright Chromium", detail, "WARN"))
 
     if probe:
         # The probe is a request like any other: robots.txt decides, and page 1 is spaced
