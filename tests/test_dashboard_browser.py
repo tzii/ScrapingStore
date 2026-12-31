@@ -285,13 +285,13 @@ def test_empty_report_says_so(report_page, tmp_path):
     expect(page.locator("#report")).to_be_hidden()
 
 
-def _history_snapshot(run_products, day0=8):
+def _history_snapshot(run_products, day0=8, statuses=None):
     history = [
         (
             {
                 "run_id": f"run-{i}",
                 "started_at": f"2026-12-{day0 + i:02d}T07:00:00+00:00",
-                "status": "complete",
+                "status": statuses[i] if statuses else "complete",
             },
             products,
         )
@@ -339,6 +339,9 @@ def test_a_source_without_stock_shows_which_products_appeared(report_page, tmp_p
     expect(page.locator("#listing")).to_be_visible()
     expect(page.locator("#listing-title")).to_have_text("2 new products since 8 Dec")
     expect(page.locator("#listing-key")).to_have_text("NewSeen againNot seen")
+    # C has identical endpoints but disappears between them. A never changed.
+    expect(page.locator("#grid tbody tr", has_text="Product C")).to_have_count(1)
+    expect(page.locator("#grid tbody tr", has_text="Product A")).to_have_count(0)
     bars = page.locator("#chart-listing path.bar")
     drawn = bars.evaluate_all("els => els.map(e => [e.dataset.i, e.classList[1]])")
     assert drawn == [["1", "b-in"], ["1", "b-gone"], ["2", "b-in"], ["2", "b-out"], ["2", "b-gone"]]
@@ -1093,6 +1096,46 @@ def test_without_javascript_the_report_says_so(request, tmp_path):
 def _resize(page, width):
     page.set_viewport_size({"width": width, "height": 844})
     page.wait_for_timeout(300)  # the report redraws 120 ms after the last resize
+
+
+@pytest.mark.parametrize("middle", ["failed", "partial", "degraded", "empty", "complete"])
+def test_only_confirmed_absence_counts_as_a_return(report_page, tmp_path, middle):
+    complete = [item("A", 10, "Unknown"), item("B", 15, "Unknown")]
+    runs = [complete, [] if middle in ("failed", "empty") else complete[1:], complete]
+    snapshot = _history_snapshot(runs, statuses=["complete", middle, "complete"])
+    report_page.goto(render(tmp_path, snapshot))
+    confirmed = middle in ("empty", "complete")
+    expect(report_page.locator("#grid tbody tr", has_text="Product A")).to_have_count(
+        int(confirmed)
+    )
+    expect(report_page.locator("#chart-listing path.b-out")).to_have_count(int(confirmed))
+
+
+@pytest.mark.parametrize("link", [False, True])
+def test_narrowing_keeps_a_focused_product_beyond_the_first_twelve(report_page, tmp_path, link):
+    page = report_page
+    page.set_viewport_size({"width": 1440, "height": 900})
+    runs = daily_runs(3, lambda day: [item(str(i), 10 + day) for i in range(600)])
+    page.goto(render(tmp_path, runs))
+    rows = page.locator("#grid tbody tr")
+    if link:
+        cell = rows.nth(19).locator("a")
+        cell.evaluate("a => a.addEventListener('click', e => e.preventDefault())")
+        cell.click()
+    else:
+        page.locator('#grid [tabindex="0"]').focus()
+        for _ in range(19):
+            page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowRight")
+        page.keyboard.press("ArrowRight")
+        cell = rows.nth(19).locator('td[data-i="1"]')
+    expect(cell).to_be_focused()
+    _resize(page, 390)
+    expect(rows).to_have_count(20)
+    expect(cell).to_be_focused()
+    _resize(page, 1440)
+    expect(rows).to_have_count(250)
+    expect(cell).to_be_focused()
 
 
 def test_a_resize_keeps_the_focus_and_its_tooltip(report_page, tmp_path):

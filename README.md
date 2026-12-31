@@ -38,7 +38,7 @@ ScrapingStore saves each collection as a separate run in SQLite, together with t
 - **Careful comparisons.** The summary only compares the last two runs, and only products with a stable ID, the same way `diff` does. If a price changed across a run that couldn't read it, the report marks it ▽ or △ instead of guessing which run it changed in.
 - **Data checks (`smells`).** Flags placeholder images, stock read from "Add to Basket" button text, stock that alternates by position, prices that all end in `.99`, identical timestamps, missing product IDs, and a shifted price distribution compared with the last complete run.
 - **A CLI built around runs:** `scrape` (`collect`), `runs` (`log`), `inspect-run` (`show`), `diff`, `blame`, `reparse`, `smells`, `doctor`, `demo`, `generate-report` (`report`), `export`, `serve` and `tui`. Runs can be named by short ID, `@latest` or `@prev`.
-- **Adapters and transports.** Oxylabs sandbox, itch.io RSS feeds, Schema.org JSON-LD, TOML recipes and a seeded `MockMarket` (the offline demo), fetched over HTTP (with ETag), a Playwright browser, or replayed from the archive. `--type auto` tries HTTP first and falls back to the browser.
+- **Adapters and transports.** Oxylabs sandbox, itch.io RSS feeds, Schema.org JSON-LD, TOML recipes and a seeded `MockMarket` (the offline demo), fetched over HTTP, a Playwright browser, or replayed from the archive. `--type auto` tries HTTP first and falls back to the browser.
 - **Polite by default.** Every request carries the project's User-Agent and is checked against the site's robots.txt first (RFC 9309, wildcards included); a forbidden page is never requested, redirects are not followed, requests go one at a time, and each request to the site (robots.txt, listing and detail pages, and in the browser every script and data request a page makes) starts at least `--delay` after the previous one finished (a robots.txt `Crawl-delay` or a server's `Retry-After` on any response that asks for longer wins).
 
 ---
@@ -104,7 +104,7 @@ The workflow also builds the report from the itch.io runs, labelled with their d
 
 ```mermaid
 flowchart TD
-    CLI["CLI, TUI and local server (scrapingstore/cli/)"] --> Transport["Transports: HTTP (ETag) · Browser · Archive replay"]
+    CLI["CLI, TUI and local server (scrapingstore/cli/)"] --> Transport["Transports: HTTP · Browser · Archive replay"]
     Transport --> Adapters["Adapters: Oxylabs · itch.io RSS · JSON-LD · TOML recipe · MockMarket"]
     Adapters --> Quality["Quality gate and data checks (scrapingstore/quality/)"]
     Quality --> Ledger[("SQLite: runs, pages, raw .html.gz, observations")]

@@ -304,6 +304,28 @@ def test_detail_pages_keep_the_cooldown_of_the_last_listing_page(site, tmp_path,
     assert site.gaps()[1] >= 1.0
 
 
+def test_repeated_scrape_needs_a_body_even_for_an_unchanged_page(site, monkeypatch):
+    def etagged(path: str, count: int) -> Reply:
+        status, headers, body = listing(path, count)
+        return status, {**headers, "ETag": '"p1"'}, body
+
+    site.routes["/products"] = etagged
+    scraper = StaticScraper(site.url("/products"), delay=0, timeout=5)
+    scraper.session.trust_env = False
+    send = scraper.session.send
+
+    def require_body(request, **kwargs):
+        assert "If-None-Match" not in request.headers
+        return send(request, **kwargs)
+
+    monkeypatch.setattr(scraper.session, "send", require_body)
+    for _ in range(2):
+        result = scraper.scrape(max_pages=1)
+        assert len(result.products) == 1
+        assert result.pages[0].http_status == 200 and result.pages[0].bytes_received > 0
+    assert site.paths() == ["/products", "/products"]
+
+
 def test_auto_mode_reuses_its_probe_with_an_etag_server(site, monkeypatch):
     """Fourth review: the repeated page 1 came back 304 Not Modified and was lost."""
 
