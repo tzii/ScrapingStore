@@ -791,9 +791,28 @@ footer .linkbtn:hover { color: var(--ink); }
   var multi = runs.length > 1;
   var latestDate = runs[L].started_at;
 
+  // Only a complete collection can establish absence. A positive sighting
+  // still counts in a partial run. The chart and table use the same events.
+  var LISTING = runs.map(function () { return { fresh: 0, again: 0, gone: 0 }; });
   var rows = T.rows.map(function (r, idx) {
     var events = 0, firstPrice = null, firstCurrency = null, gaps = 0, priced = 0;
-    r.cells.forEach(function (c) {
+    var transitions = 0, missed = false, latestListing = '';
+    r.cells.forEach(function (c, i) {
+      if (r.comparable) {
+        var kind = '';
+        if (c) {
+          if (missed) kind = r.first === i ? 'fresh' : 'again';
+          missed = false;
+        } else if (!missed && (runs[i].status === 'complete' || runs[i].status === 'empty')) {
+          if (r.first != null && i > r.first) kind = 'gone';
+          missed = true;
+        }
+        if (kind) {
+          LISTING[i][kind]++;
+          transitions++;
+          if (i === L) latestListing = kind;
+        }
+      }
       if (!c) return;
       if (c[2] || c[3]) events++;
       if (c[2] === 'down_gap' || c[2] === 'up_gap') gaps++;
@@ -801,22 +820,22 @@ footer .linkbtn:hover { color: var(--ink); }
       if (c[0] != null && firstPrice == null) { firstPrice = c[0]; firstCurrency = cur(r, c); }
     });
     var now = r.last === L ? r.cells[L] : null;
-    var strong = multi && r.comparable;
     var ev = {
       drop: !!now && now[2] === 'down',
       rise: !!now && now[2] === 'up',
       back: !!now && now[3] === 'back',
       out: !!now && now[3] === 'out',
-      added: strong && r.first === L,
-      unseen: strong && r.last === L - 1,
+      added: latestListing === 'fresh',
+      unseen: latestListing === 'gone',
     };
     var lastPrice = now && now[0] != null ? now[0] : null;
-    var latestEvent = Object.keys(ev).some(function (k) { return ev[k]; }) || (!!now && !!now[2]);
+    var latestEvent = Object.keys(ev).some(function (k) { return ev[k]; }) ||
+      (!!now && !!now[2]) || latestListing === 'again';
     return {
       key: r.key, name: r.name, category: r.category || '', url: r.url, currency: known(r.currency),
       cells: r.cells, first: r.first, last: r.last, comparable: r.comparable, mixed: r.mixed_currency,
       lastSeen: r.last_seen, idx: idx, ev: ev, gaps: gaps, latestEvent: latestEvent,
-      activity: events + (strong && r.first > 0 ? 1 : 0) + (strong && r.last != null && r.last < L ? 1 : 0),
+      activity: events + transitions,
       lastPrice: lastPrice, priced: priced,
       change: r.comparable && lastPrice != null && firstPrice != null && firstCurrency === cur(r, now) ? round2(lastPrice - firstPrice) : null,
       text: (r.name + ' ' + (r.category || '')).toLowerCase(),
@@ -903,7 +922,7 @@ footer .linkbtn:hover { color: var(--ink); }
   /* ---------- state & filtering ---------- */
   // A phone starts with a short table, so the charts below it are within reach.
   var PAGE = 250, FIRST_NARROW = 12;
-  var state = { ev: null, q: '', all: !multi, sort: 'latest', pages: 0 };
+  var state = { ev: null, q: '', all: !multi, sort: 'latest', extra: 0 };
   var anim = { overview: false, lower: false };
   var touch = false;  // whether the last pointer used was a finger or a pen
   var gridStop = { r: null, col: 0 };  // the table cell that Tab goes to
@@ -1032,9 +1051,16 @@ footer .linkbtn:hover { color: var(--ink); }
   var shown = [];
   function render(animateTable) {
     var all = matching();
-    shown = all.slice(0, (NARROW.matches ? FIRST_NARROW : PAGE) + state.pages * PAGE);
-    renderLede();
     var grid = $('grid'), focused = grid.contains(document.activeElement);
+    var limit = (NARROW.matches ? FIRST_NARROW : PAGE) + state.extra;
+    if (focused) {
+      var at = document.activeElement.closest('td, th');
+      if (at) gridStop = { r: at.parentElement.dataset.r || 'head', col: at.cellIndex };
+      var index = all.findIndex(function (r) { return String(r.idx) === gridStop.r; });
+      limit = Math.max(limit, index + 1);
+    }
+    shown = all.slice(0, limit);
+    renderLede();
     if (tipMark && grid.contains(tipMark)) hideTip();
     var tbodyCls = animateTable && !REDUCED_MOTION ? ' class="swap"' : '';
     grid.innerHTML = headHtml() + '<tbody' + tbodyCls + '>' + shown.map(rowHtml).join('') + '</tbody>';
@@ -1213,20 +1239,6 @@ footer .linkbtn:hover { color: var(--ink); }
   // A source that never says what is in stock (a feed of digital games) gets the listing
   // chart instead of a stock chart in which every product is unknown.
   var STOCK_KNOWN = STOCK.some(function (st) { return st.inStock + st.soldOut > 0; });
-  // Against the run before: products never seen earlier, products back after a run that did
-  // not see them, and products that run saw and this one did not. The latest run's fresh and
-  // gone are the headline's "new products appeared" and "weren't seen".
-  var LISTING = runs.map(function (_, i) {
-    var c = { fresh: 0, again: 0, gone: 0 };
-    if (i) rows.forEach(function (r) {
-      if (!r.comparable) return;
-      var before = r.cells[i - 1], now = r.cells[i];
-      if (now && !before) { if (r.first === i) c.fresh++; else c.again++; }
-      else if (before && !now) c.gone++;
-    });
-    return c;
-  });
-
   // A count axis with room above zero for `upMax` and below it for `dnMax`.
   function countScale(upMax, dnMax, top, bottom) {
     var step = niceStep(Math.max(upMax, dnMax, 1), 2, [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000]);
@@ -1959,29 +1971,30 @@ footer .linkbtn:hover { color: var(--ink); }
     var b = e.target.closest('button[data-ev]');
     if (!b) return;
     state.ev = state.ev === b.dataset.ev ? null : b.dataset.ev;
-    state.pages = 0;
+    state.extra = 0;
     render(true);
   });
   document.addEventListener('click', function (e) {
     // The button used is replaced or gone, so focus moves to what took its place.
     if (e.target.closest('[data-clear]')) {
       var ev = state.ev;
-      state.ev = null; state.pages = 0; render(true);
+      state.ev = null; state.extra = 0; render(true);
       $('lede').querySelector('[data-ev="' + ev + '"]').focus({ preventScroll: e.detail > 0 });  // a click stays where it was
     }
     var toggle = e.target.closest('[data-all]');
     if (toggle) {
-      state.all = toggle.dataset.all === '1'; state.pages = 0; render(true);
+      state.all = toggle.dataset.all === '1'; state.extra = 0; render(true);
       $('more').querySelector('[data-all]').focus();
     }
     if (e.target.closest('[data-more]')) {
       var before = shown.length;
-      state.pages++; render(false);
+      state.extra = before + PAGE - (NARROW.matches ? FIRST_NARROW : PAGE);
+      render(false);
       focusCell($('grid').tBodies[0].rows[before].cells[0], true);
     }
   });
   var qEl = $('q');
-  qEl.addEventListener('input', function () { state.q = qEl.value; state.pages = 0; render(false); });
+  qEl.addEventListener('input', function () { state.q = qEl.value; state.extra = 0; render(false); });
   $('sort').addEventListener('change', function (e) { state.sort = e.target.value; render(true); });
   document.addEventListener('keydown', function (e) {
     var typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName);
@@ -1989,7 +2002,7 @@ footer .linkbtn:hover { color: var(--ink); }
     else if (e.key === 'Escape' && tipMark && !typing) hideTip();
     else if (e.key === 'Escape' && (state.q || state.ev)) {
       var cleared = $('status').contains(document.activeElement) && state.ev;
-      qEl.value = ''; state.q = ''; state.ev = null; state.pages = 0; qEl.blur(); render(true);
+      qEl.value = ''; state.q = ''; state.ev = null; state.extra = 0; qEl.blur(); render(true);
       if (cleared) $('lede').querySelector('[data-ev="' + cleared + '"]').focus();
     }
   });

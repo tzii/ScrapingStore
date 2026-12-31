@@ -1,4 +1,4 @@
-"""HTTP transport with per-host spacing, ETag support, timing, and raw HTML capture."""
+"""HTTP transport with per-host spacing, timing, and raw HTML capture."""
 
 from __future__ import annotations
 
@@ -41,7 +41,6 @@ class StaticScraper(BaseScraper):
     def __init__(self, base_url: Optional[str] = None, delay: float = 1.0, **kwargs):
         super().__init__(base_url, delay, **kwargs)
         self.session = self._create_session()
-        self._etags: Dict[str, str] = {}
 
     def _create_session(self) -> requests.Session:
         session = requests.Session()
@@ -141,7 +140,8 @@ class StaticScraper(BaseScraper):
 
             try:
                 timeout_val = min(self.timeout, self.remaining(deadline))
-                headers = {"If-None-Match": self._etags[url]} if url in self._etags else None
+                # Each run needs the original body for parsing and archival. Without
+                # a representation cache we cannot reuse a 304 response.
                 try:
                     # The whole response, body included, must arrive within timeout_val,
                     # which is never past the run deadline.
@@ -150,7 +150,7 @@ class StaticScraper(BaseScraper):
                         url,
                         timeout_val,
                         on_headers=note_headers,
-                        headers=headers,
+                        headers=None,
                         allow_redirects=False,
                     )
                 finally:
@@ -161,14 +161,6 @@ class StaticScraper(BaseScraper):
                 result.elapsed_ms = round(elapsed_ms, 2)
                 retry_after = seen.get("retry_after")
                 if 200 <= response.status_code < 300:
-                    etag = (
-                        response.headers.get("ETag")
-                        if isinstance(getattr(response, "headers", None), dict)
-                        or hasattr(getattr(response, "headers", None), "get")
-                        else None
-                    )
-                    if etag:
-                        self._etags[url] = etag
                     parsed = self.adapter.parse_page(body, url, number)
                     parsed.attempts = attempt
                     parsed.http_status = response.status_code
