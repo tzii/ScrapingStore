@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 - Watch recognizes equivalent product links, skips variant changes and unconfirmed stock text, and rejects contradictory page evidence or receipt files that could combine distinct deliveries.
 - The changes table includes products that disappeared and returned at the same price. Incomplete runs cannot establish an absence. Resizing to a phone keeps focus on the same product.
+- `doctor` checks that headless Chromium can start, including installations made with `playwright install --only-shell chromium`. The check opens no pages.
 - Reusing an HTTP scraper requests a complete page on each run so unchanged pages can still be parsed and archived.
 - **The report's details no longer need a mouse.** What the tooltips say about a price, a run or a chart also opens with a tap, or with Tab and the arrow keys; Escape closes it. The table and each chart are one tab stop each: product links are reached with the arrow keys. A blank cell now says that the run did not see the product.
 - **Keyboard focus is kept** when a filter, "Show more" or a resize redraws the report.

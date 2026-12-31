@@ -48,7 +48,7 @@ _SETTLE_LIMIT = 2.0
 # client (route.fetch), so nothing the run needs is lost, and a request that escapes the
 # route handler (a popup's, a worker's, one Chromium releases as a page closes) is never
 # sent: robots.txt and the pacing cannot be bypassed that way.
-_NO_NETWORK_ARGS = [
+NO_NETWORK_ARGS = [
     "--proxy-server=http://no-network.invalid:9",
     "--proxy-bypass-list=<-loopback>",  # loopback addresses too
     "--host-resolver-rules=MAP * ~NOTFOUND",  # resolve nothing, the proxy included
@@ -101,7 +101,7 @@ class BrowserScraper(BaseScraper):
     close() is called Playwright stops handing requests to the route handler, and Chromium
     sends a request still held for interception on its own when the page goes away.
     window.open() opens nothing: a popup's own requests are not routed (see _NO_POPUPS).
-    Chromium has no network of its own (_NO_NETWORK_ARGS): what it may load, the route
+    Chromium has no network of its own (NO_NETWORK_ARGS): what it may load, the route
     handler fetches for it, and anything that escapes the handler fails.
     """
 
@@ -322,7 +322,7 @@ class BrowserScraper(BaseScraper):
                 try:
                     browser = await playwright.chromium.launch(
                         headless=True,
-                        args=_NO_NETWORK_ARGS,
+                        args=NO_NETWORK_ARGS,
                         timeout=max(
                             1,
                             min(settings.default_timeout, self.remaining(deadline)) * 1000,
