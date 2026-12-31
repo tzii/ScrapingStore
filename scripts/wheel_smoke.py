@@ -51,7 +51,10 @@ def run() -> None:
                     "run_id": run_id,
                     "started_at": ts,
                     "status": "complete",
-                    "scope": {"description": "Offline wheel fixture"},
+                    "source_name": "fixture",
+                    "source_url": "https://fixture.test",
+                    "scope": {"description": "Offline wheel fixture", "requested_pages": 1},
+                    "quality_gate": {"passed": True},
                     "products_accepted": 1,
                 },
             )
@@ -66,6 +69,10 @@ def run() -> None:
         ]
         == -10.0
     )
+    Path("watchlist.toml").write_text('[[watch]]\nsource_id = "1"\n', encoding="utf-8")
+    watch = json.loads(cli("watch", "--json", "--preview", "--report", "watch.html"))
+    assert watch["events"][0]["after_minor"] == 0
+    assert "Wheel fixture" in Path("watch.html").read_text(encoding="utf-8")
     cli("export")
     cli("generate-report")
     cli("generate-report", "--docs", "--run-id", "old-run")

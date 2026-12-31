@@ -21,12 +21,13 @@ from scrapingstore import PARSER_VERSION, __version__
 from scrapingstore.analytics.comparison import compare_observations, format_diff_summary
 from scrapingstore.cli.server import serve_report
 from scrapingstore.cli.tui import run_tui
+from scrapingstore.cli.watch import watch
 from scrapingstore.config import get_settings
 from scrapingstore.io_utils import atomic_write_text, utc_now
 from scrapingstore.ledger.database import HISTORY_VERSION, DatabaseManager
 from scrapingstore.ledger.models import Product
 from scrapingstore.logger import get_logger, setup_logger
-from scrapingstore.quality.gates import evaluate_quality_gate
+from scrapingstore.quality.gates import coverage_gap, evaluate_quality_gate
 from scrapingstore.quality.smells import detect_smells
 from scrapingstore.report.generator import generate_dashboard
 from scrapingstore.report.snapshot import ReportSnapshot
@@ -56,6 +57,7 @@ app = typer.Typer(
     help="ScrapingStore: track product prices and stock across repeated collections.",
     invoke_without_command=True,
 )
+app.command()(watch)
 logger = get_logger("scrapingstore.cli")
 console = Console()
 
@@ -139,23 +141,6 @@ def _scope_label(template: str, history: list) -> str:
         raise ValueError(
             f"--scope {template!r}: unknown placeholder {exc}; use {{first}}, {{last}} or {{runs}}"
         ) from exc
-
-
-def coverage_gap(manifest: Dict[str, Any], require_pages: int = 0) -> Optional[str]:
-    """Why a run cannot stand for what its source held (None when it can): it did not
-    complete, or one of pages 1..require_pages has no products. Comparing with such a run
-    would report its missing products as gone, and their return as new. With require_pages
-    (the daily rule, as scripts/check_latest_run.py applies it) a degraded run, one whose
-    data failed the quality gate, does not count either."""
-    status = manifest.get("status")
-    if status != "complete" and (require_pages or status != "degraded"):
-        return f"run {status}"
-    pages = {page.get("page"): page for page in manifest.get("pages") or []}
-    for number in range(1, require_pages + 1):
-        page = pages.get(number) or {}
-        if page.get("status") != "success" or not page.get("products"):
-            return f"page {number} has no products"
-    return None
 
 
 def _eligible_catalog(

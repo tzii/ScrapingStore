@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Any, List, Optional, Union
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from scrapingstore.analytics.watch import Alert
 from scrapingstore.config import get_settings
 from scrapingstore.io_utils import atomic_write_text
 from scrapingstore.ledger.database import DatabaseManager
@@ -44,6 +45,22 @@ def render_report(snapshot: ReportSnapshot) -> str:
     # Row dicts stay out of the page; the catalog travels as the compact columnar bundle.
     context = {k: v for k, v in snapshot.context.items() if k != "products"}
     return _jinja_env().get_template("report.html").render(**context)
+
+
+def render_watch_report(
+    baseline: dict[str, Any], target: dict[str, Any], alerts: list[Alert]
+) -> str:
+    """A private dashboard for one comparison. No watch rules or receipt history are embedded."""
+    return (
+        _jinja_env()
+        .get_template("watch.html")
+        .render(
+            baseline=baseline,
+            target=target,
+            alerts=alerts,
+            drops=sum(event.kind == "price_drop" for event in alerts),
+        )
+    )
 
 
 def generate_dashboard(
