@@ -26,16 +26,26 @@ def _unseen(path: Path, alerts: list[Alert], preview: bool) -> Iterator[list[Ale
     if preview or not alerts:
         yield alerts
         return
+    new_file = not path.exists()
     with closing(sqlite3.connect(path)) as db, db:
+        if new_file:
+            # Leave a valid empty schema if the very first output rolls back.
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS delivered (baseline TEXT, target TEXT, "
+                "source_key TEXT, kind TEXT, PRIMARY KEY (baseline, target, source_key, kind))"
+            )
         db.execute("BEGIN IMMEDIATE")
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS delivered (baseline TEXT, target TEXT, "
-            "source_key TEXT, kind TEXT, PRIMARY KEY (baseline, target, source_key, kind))"
-        )
+        columns = db.execute("PRAGMA table_info(delivered)").fetchall()
+        expected = ("baseline", "target", "source_key", "kind")
+        if [(row[5], row[1]) for row in columns] != list(enumerate(expected, 1)):
+            raise ValueError(
+                f"Invalid watch receipts in {path}. Restore the file or use --preview."
+            )
         fresh = []
         for alert in alerts:
             inserted = db.execute(
-                "INSERT OR IGNORE INTO delivered VALUES (?, ?, ?, ?)",
+                "INSERT INTO delivered (baseline, target, source_key, kind) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (baseline, target, source_key, kind) DO NOTHING",
                 (alert.old_run_id, alert.new_run_id, alert.source_key, alert.kind),
             )
             if inserted.rowcount:

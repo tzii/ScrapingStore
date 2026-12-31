@@ -1,6 +1,7 @@
 """Local watchlists use saved evidence, never the latest catalog or page fetching."""
 
 import json
+import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
@@ -327,3 +328,113 @@ def test_url_only_identity_is_matched_across_a_rename():
     assert old.identity_kind == "url"
     alerts = confirmed_alerts(run(1), run(2), [old], [new], [Watch(title="Renam?d")])
     assert alerts[0].source_key == old.source_key
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        {"title": "*"},
+        {"source_id": "17"},
+        {"product_url": "https://shop.example/games/17?variant=standard"},
+    ],
+)
+def test_shared_parent_id_does_not_join_different_variants(selector):
+    old, new = product(1800, "Out of Stock"), product(900, "In Stock")
+    old.product_url += "?variant=deluxe"
+    new.product_url += "?variant=standard"
+    assert old.source_key == new.source_key
+    assert not confirmed_alerts(run(1), run(2), [old], [new], [Watch(**selector, restock=True)])
+
+
+@pytest.mark.parametrize(
+    "bad_run",
+    [
+        {"pages_failed": 1},
+        {"pages": [{"page": 1, "status": "empty", "products": 0}]},
+        {"stop_reason": "cancelled"},
+        {"pages_partial": 1},
+        {"errors": ["timeout"]},
+        {"detail_pages": {"failed": 1}},
+        {"pages": [{"page": 1, "status": "partial", "products": 1}]},
+        {"pages": [{"page": 1, "status": "success", "products": 1, "errors": ["parse failure"]}]},
+        {"pages": [{"page": 2, "status": "success", "products": 1}]},
+        {"configuration": "corrupt"},
+    ],
+)
+def test_complete_label_cannot_override_failed_or_missing_evidence(bad_run):
+    with pytest.raises(ValueError):
+        confirmed_alerts(run(1, **bad_run), run(2), [product()], [product(100)], [Watch(title="*")])
+
+
+def test_confirmed_source_end_allows_short_catalog_and_ignores_speculative_requests():
+    evidence = {
+        "scope": {"requested_pages": 3},
+        "stop_reason": "source_end",
+        "pages": [
+            {"page": 1, "status": "success", "products": 1, "source_end": True},
+            {"page": 2, "status": "failed", "outside_scope": True},
+        ],
+    }
+    assert confirmed_alerts(
+        run(1, **evidence), run(2, **evidence), [product()], [product(100)], [Watch(title="*")]
+    )
+
+
+def test_detail_stock_evidence_requires_the_metadata_and_visible_text_to_agree():
+    options = {"configuration": {"stock_source": "detail_pages"}}
+    old = product(
+        stock="Out of Stock", availability_raw="og:availability=OutOfStock; text=Sold out"
+    )
+    new = product(stock="In Stock", availability_raw="og:availability=InStock; text=In stock")
+    rules = [Watch(title="*", restock=True)]
+    assert confirmed_alerts(run(1, **options), run(2, **options), [old], [new], rules)
+    new.availability_raw = "og:availability=OutOfStock; text=In stock"
+    assert not confirmed_alerts(run(1, **options), run(2, **options), [old], [new], rules)
+
+
+def test_duplicate_product_cannot_overwrite_the_baseline():
+    with pytest.raises(ValueError, match="observations"):
+        confirmed_alerts(
+            run(1), run(2), [product(100), product(2000)], [product(500)], [Watch(title="*")]
+        )
+
+
+def test_stock_only_uses_comparable_evidence_even_when_prices_change_currency():
+    events = compare(
+        product(1000, "Out of Stock"), product(500, "In Stock", currency="USD"), restock=True
+    )
+    assert [event.kind for event in events] == ["restock"]
+
+
+@pytest.mark.parametrize("raw", ["In stock soon", "Out of stock", "Notify me when back in stock"])
+def test_unconfirmed_legacy_stock_text_cannot_establish_a_restock(raw):
+    old = product(1000, "Out of Stock")
+    new = product(900, "In Stock", availability_raw=raw)
+    assert [e.kind for e in compare(old, new, restock=True)] == ["price_drop"]
+
+
+@pytest.mark.parametrize("contents", ["empty", "damaged", "unrelated", "no_primary_key"])
+def test_cli_refuses_damaged_or_incompatible_receipts_without_replaying(workspace, contents):
+    save_runs()
+    path = workspace / "watchlist.toml.seen.sqlite3"
+    if contents in {"empty", "damaged"}:
+        path.write_bytes(b"" if contents == "empty" else b"damaged sqlite file")
+    else:
+        db = sqlite3.connect(path)
+        try:
+            if contents == "unrelated":
+                db.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+            else:
+                db.execute(
+                    "CREATE TABLE delivered (baseline TEXT, target TEXT, source_key TEXT, kind TEXT)"
+                )
+        finally:
+            db.close()
+    original = path.read_bytes()
+    result = CliRunner().invoke(app, ["watch", "--json", "--report", "events.html"])
+    assert result.exit_code == 1
+    assert "Watch failed" in result.output
+    assert not (workspace / "events.html").exists()
+    assert path.read_bytes() == original
+    assert len(json.loads(invoke("--preview", "--json"))["events"]) == 2
+    assert path.read_bytes() == original

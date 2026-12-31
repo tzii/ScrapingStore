@@ -16,7 +16,7 @@ from scrapingstore.analytics.comparison import compare_observations
 from scrapingstore.io_utils import as_utc
 from scrapingstore.ledger.models import Product
 from scrapingstore.quality.gates import coverage_gap
-from scrapingstore.sources.base import PURCHASE_PHRASE, availability_signal
+from scrapingstore.sources.base import availability_signal
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -148,6 +148,48 @@ def _money(minor: int | None, currency: str) -> str:
     return f"{minor // 100}.{minor % 100:02d} {currency}"
 
 
+def _validate_coverage(run: dict[str, Any], requested: int | None) -> None:
+    """Check the saved evidence independently of the summary's 'complete' label."""
+    details = run.get("detail_pages", {})
+    if (
+        run.get("stop_reason", "page_limit") not in ("page_limit", "source_end")
+        or run.get("pages_failed")
+        or run.get("pages_partial")
+        or run.get("errors")
+        or run.get("degraded_reasons")
+        or not isinstance(details, dict)
+        or details.get("failed")
+        or not isinstance(run.get("configuration", {}), dict)
+    ):
+        raise ValueError("Incomplete or invalid collection evidence")
+
+    # Older, non-feed ledgers may only have a summary. When page evidence
+    # exists, ignore speculative requests after the confirmed source end.
+    if "pages" in run:
+        pages = run["pages"]
+        if not isinstance(pages, list) or not all(isinstance(p, dict) for p in pages):
+            raise ValueError("Invalid collection pages")
+        covered = [p for p in pages if not p.get("outside_scope")]
+        if not covered or any(
+            page.get("status") not in ("success", "empty")
+            or page.get("errors")
+            or type(page.get("page")) is not int
+            or type(page.get("products")) is not int
+            or page["products"] < 0
+            for page in covered
+        ):
+            raise ValueError("Incomplete collection pages")
+        if sum(page["products"] for page in covered) < run["products_accepted"]:
+            raise ValueError("Too few products on the saved pages")
+        covered.sort(key=lambda p: p["page"])
+        if any(page["page"] != i for i, page in enumerate(covered, 1)):
+            raise ValueError("Missing or repeated collection pages")
+        if requested and len(covered) < requested and not covered[-1].get("source_end"):
+            raise ValueError(f"Incomplete collection coverage: page {len(covered) + 1} missing")
+    if run["source_name"] == "itch" and (gap := coverage_gap(run, requested or 0)):
+        raise ValueError(f"Incomplete feed coverage: {gap}")
+
+
 def _validate_pair(old: dict[str, Any], new: dict[str, Any]) -> None:
     for run in (old, new):
         scope = run.get("scope")
@@ -166,12 +208,10 @@ def _validate_pair(old: dict[str, Any], new: dict[str, Any]) -> None:
             raise ValueError(
                 "Watch needs two complete runs with accepted products, scope and a passing quality gate"
             )
-        # Apply the same page coverage rule as the published daily feed report.
         requested = scope["requested_pages"]
         if requested is not None and (type(requested) is not int or requested < 1):
             raise ValueError("Invalid collection scope")
-        if run["source_name"] == "itch" and (gap := coverage_gap(run, requested or 0)):
-            raise ValueError(f"Incomplete feed coverage: {gap}")
+        _validate_coverage(run, requested)
     if any(old.get(key) != new.get(key) for key in ("source_name", "source_url", "scope")):
         raise ValueError("Watch needs runs from the same source and collection scope")
     try:
@@ -185,10 +225,17 @@ def _validate_pair(old: dict[str, Any], new: dict[str, Any]) -> None:
         raise ValueError("Give two different runs in chronological order, older first")
 
 
-def _button_only(product: Product) -> bool:
-    # Old listing parsers could infer stock from a purchase button alone.
-    text = product.availability_raw or ""
-    return bool(PURCHASE_PHRASE.search(text)) and availability_signal(text)[0] == "Unknown"
+def _confirmed_stock(product: Product) -> bool:
+    # Older parsers could infer stock from buttons or forward-looking text.
+    text = product.availability_raw
+    if not text:
+        return True
+    if text.startswith("og:availability="):
+        # The detail parser saves two independent signals in this format.
+        metadata, separator, text = text.removeprefix("og:availability=").partition("; text=")
+        if not separator or availability_signal(metadata)[0] != product.availability:
+            return False
+    return availability_signal(text)[0] == product.availability
 
 
 def confirmed_alerts(
@@ -203,8 +250,11 @@ def confirmed_alerts(
     before = {p.source_key: p for p in old_products}
     after = {p.source_key: p for p in new_products}
     if any(
-        len(index) != run["products_accepted"]
-        for index, run in ((before, old_run), (after, new_run))
+        len(index) != len(products) or len(index) != run["products_accepted"]
+        for index, products, run in (
+            (before, old_products, old_run),
+            (after, new_products, new_run),
+        )
     ):
         raise ValueError("Saved observations do not match the accepted product counts")
     diff = compare_observations(old_run, new_run, old_products, new_products)
@@ -216,14 +266,19 @@ def confirmed_alerts(
     for change in diff["changes"]:
         key = change["source_key"]
         old, new = before[key], after[key]
+        # A store can reuse a parent ID for several variants. Conflicting
+        # product links make the pair ambiguous even under an exact ID rule.
+        old_link, new_link = _product_link(old.product_url), _product_link(new.product_url)
+        if old_link and new_link and old_link != new_link:
+            continue
         matching = [rule for rule in rules if rule.matches(new)]
         drop = any(rule.crossed(old, new) for rule in matching)
         restock = (
             old.availability == "Out of Stock"
             and new.availability == "In Stock"
             and old.parser_version == new.parser_version
-            and not _button_only(old)
-            and not _button_only(new)
+            and _confirmed_stock(old)
+            and _confirmed_stock(new)
             and stock_sources[0] == stock_sources[1]
             and any(rule.restock for rule in matching)
         )
@@ -242,7 +297,7 @@ def confirmed_alerts(
                         after_currency=new.currency,
                         before_stock=old.availability,
                         after_stock=new.availability,
-                        product_url=_product_link(new.product_url),
+                        product_url=new_link,
                     )
                 )
     return alerts
