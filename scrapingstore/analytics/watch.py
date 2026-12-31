@@ -16,7 +16,8 @@ from scrapingstore.analytics.comparison import compare_observations
 from scrapingstore.io_utils import as_utc
 from scrapingstore.ledger.models import Product
 from scrapingstore.quality.gates import coverage_gap
-from scrapingstore.sources.base import PURCHASE_PHRASE, availability_signal
+from scrapingstore.sources.base import availability_signal
+from scrapingstore.sources.itch import product_page_key as itch_page_key
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -24,16 +25,28 @@ else:
     import tomli as tomllib
 
 
-def _product_link(value: str | None) -> str | None:
+def _product_page_key(value: str | None, source_name: str = "") -> tuple[str | int, ...] | None:
+    """Only the itch feed establishes that fragments don't identify variants."""
     if not value:
         return None
+    if source_name == "itch":
+        return itch_page_key(value)
     try:
         url = urlsplit(value)
-        if url.scheme in ("http", "https") and url.hostname and not url.username:
-            return value
+        host, port = url.hostname, url.port
     except ValueError:
-        pass
-    return None
+        return None
+    if (
+        url.scheme not in ("http", "https")
+        or not host
+        or url.username is not None
+        or "\\" in url.netloc
+        or any(c.isspace() for c in host)
+    ):
+        return None
+    if port is None:
+        port = 443 if url.scheme == "https" else 80
+    return url.scheme, host, port, url.path or "/", url.query, url.fragment
 
 
 class Watch(BaseModel):
@@ -60,7 +73,7 @@ class Watch(BaseModel):
             != 1
         ):
             raise ValueError("choose exactly one of source_key, source_id, product_url or title")
-        if self.product_url and not _product_link(self.product_url):
+        if self.product_url and not _product_page_key(self.product_url):
             raise ValueError("product_url must be an absolute HTTP(S) URL without credentials")
         if self.target_minor is not None and not self.currency:
             raise ValueError("target_minor requires a currency such as EUR")
@@ -68,11 +81,14 @@ class Watch(BaseModel):
             raise ValueError("a stock-only rule needs restock = true and no price filters")
         return self
 
-    def matches(self, product: Product) -> bool:
+    def matches(self, product: Product, source_name: str = "") -> bool:
         if self.title:
             return fnmatchcase(product.name.casefold(), self.title.casefold())
         if self.product_url:
-            return self.product_url == product.product_url
+            selected = _product_page_key(self.product_url, source_name)
+            return selected is not None and selected == _product_page_key(
+                product.product_url, source_name
+            )
         if self.source_id:
             return self.source_id == product.source_id
         return self.source_key == product.source_key
@@ -148,6 +164,62 @@ def _money(minor: int | None, currency: str) -> str:
     return f"{minor // 100}.{minor % 100:02d} {currency}"
 
 
+def _validate_coverage(run: dict[str, Any], requested: int | None) -> None:
+    """Check the saved evidence independently of the summary's 'complete' label."""
+    details = run.get("detail_pages", {})
+    if (
+        run.get("stop_reason", "page_limit") not in ("page_limit", "source_end")
+        or run.get("pages_failed")
+        or run.get("pages_partial")
+        or run.get("errors")
+        or run.get("degraded_reasons")
+        or not isinstance(details, dict)
+        or details.get("failed")
+        or not isinstance(run.get("configuration", {}), dict)
+    ):
+        raise ValueError("Incomplete or invalid collection evidence")
+
+    # Older, non-feed ledgers may only have a summary. When page evidence
+    # exists, ignore speculative requests after the confirmed source end.
+    covered: list[dict[str, Any]] = []
+    if "pages" in run:
+        pages = run["pages"]
+        if not isinstance(pages, list) or not all(isinstance(p, dict) for p in pages):
+            raise ValueError("Invalid collection pages")
+        if any(
+            type(page.get(flag, False)) is not bool
+            for page in pages
+            for flag in ("source_end", "outside_scope")
+        ):
+            raise ValueError("Invalid collection page flags")
+        covered = [p for p in pages if not p.get("outside_scope")]
+        if not covered or any(
+            page.get("status") not in ("success", "empty")
+            or page.get("errors")
+            or type(page.get("page")) is not int
+            or type(page.get("products")) is not int
+            or page["products"] < 0
+            or (page["status"] == "empty") != (page["products"] == 0)
+            for page in covered
+        ):
+            raise ValueError("Incomplete collection pages")
+        if sum(page["products"] for page in covered) < run["products_accepted"]:
+            raise ValueError("Too few products on the saved pages")
+        covered.sort(key=lambda p: p["page"])
+        if any(page["page"] != i for i, page in enumerate(covered, 1)):
+            raise ValueError("Missing or repeated collection pages")
+        if (requested and len(covered) > requested) or any(
+            p.get("source_end") for p in covered[:-1]
+        ):
+            raise ValueError("Collection pages exceed the requested scope or confirmed source end")
+        if requested and len(covered) < requested and not covered[-1].get("source_end"):
+            raise ValueError(f"Incomplete collection coverage: page {len(covered) + 1} missing")
+    if run["source_name"] == "itch" and (
+        gap := coverage_gap({**run, "pages": covered}, requested or 0)
+    ):
+        raise ValueError(f"Incomplete feed coverage: {gap}")
+
+
 def _validate_pair(old: dict[str, Any], new: dict[str, Any]) -> None:
     for run in (old, new):
         scope = run.get("scope")
@@ -166,12 +238,10 @@ def _validate_pair(old: dict[str, Any], new: dict[str, Any]) -> None:
             raise ValueError(
                 "Watch needs two complete runs with accepted products, scope and a passing quality gate"
             )
-        # Apply the same page coverage rule as the published daily feed report.
         requested = scope["requested_pages"]
         if requested is not None and (type(requested) is not int or requested < 1):
             raise ValueError("Invalid collection scope")
-        if run["source_name"] == "itch" and (gap := coverage_gap(run, requested or 0)):
-            raise ValueError(f"Incomplete feed coverage: {gap}")
+        _validate_coverage(run, requested)
     if any(old.get(key) != new.get(key) for key in ("source_name", "source_url", "scope")):
         raise ValueError("Watch needs runs from the same source and collection scope")
     try:
@@ -185,10 +255,17 @@ def _validate_pair(old: dict[str, Any], new: dict[str, Any]) -> None:
         raise ValueError("Give two different runs in chronological order, older first")
 
 
-def _button_only(product: Product) -> bool:
-    # Old listing parsers could infer stock from a purchase button alone.
-    text = product.availability_raw or ""
-    return bool(PURCHASE_PHRASE.search(text)) and availability_signal(text)[0] == "Unknown"
+def _confirmed_stock(product: Product) -> bool:
+    # Older parsers could infer stock from buttons or forward-looking text.
+    text = product.availability_raw
+    if not text:
+        return True
+    if text.startswith("og:availability="):
+        # The detail parser saves two independent signals in this format.
+        metadata, separator, text = text.removeprefix("og:availability=").partition("; text=")
+        if not separator or availability_signal(metadata)[0] != product.availability:
+            return False
+    return availability_signal(text)[0] == product.availability
 
 
 def confirmed_alerts(
@@ -203,8 +280,11 @@ def confirmed_alerts(
     before = {p.source_key: p for p in old_products}
     after = {p.source_key: p for p in new_products}
     if any(
-        len(index) != run["products_accepted"]
-        for index, run in ((before, old_run), (after, new_run))
+        len(index) != len(products) or len(index) != run["products_accepted"]
+        for index, products, run in (
+            (before, old_products, old_run),
+            (after, new_products, new_run),
+        )
     ):
         raise ValueError("Saved observations do not match the accepted product counts")
     diff = compare_observations(old_run, new_run, old_products, new_products)
@@ -212,18 +292,25 @@ def confirmed_alerts(
         (run.get("configuration") or {}).get("stock_source", "listing")
         for run in (old_run, new_run)
     ]
+    source_name = new_run["source_name"]
     alerts = []
     for change in diff["changes"]:
         key = change["source_key"]
         old, new = before[key], after[key]
-        matching = [rule for rule in rules if rule.matches(new)]
+        # A store can reuse a parent ID for several variants. Conflicting
+        # product links make the pair ambiguous even under an exact ID rule.
+        old_page = _product_page_key(old.product_url, source_name)
+        new_page = _product_page_key(new.product_url, source_name)
+        if old_page and new_page and old_page != new_page:
+            continue
+        matching = [rule for rule in rules if rule.matches(new, source_name)]
         drop = any(rule.crossed(old, new) for rule in matching)
         restock = (
             old.availability == "Out of Stock"
             and new.availability == "In Stock"
             and old.parser_version == new.parser_version
-            and not _button_only(old)
-            and not _button_only(new)
+            and _confirmed_stock(old)
+            and _confirmed_stock(new)
             and stock_sources[0] == stock_sources[1]
             and any(rule.restock for rule in matching)
         )
@@ -242,7 +329,7 @@ def confirmed_alerts(
                         after_currency=new.currency,
                         before_stock=old.availability,
                         after_stock=new.availability,
-                        product_url=_product_link(new.product_url),
+                        product_url=new.product_url if new_page else None,
                     )
                 )
     return alerts

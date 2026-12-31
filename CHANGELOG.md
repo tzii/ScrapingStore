@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file.
 - **Saving a run is faster.** The catalog is updated with one prepared statement for all products instead of a new one per product. The saved rows are the same.
 
 ### Fixed
+- Watch keeps product variants such as `#variant=red` and `#variant=blue` separate while recognizing equivalent itch.io links. It skips unconfirmed stock text and rejects contradictory page evidence or receipt files that could combine distinct deliveries.
 - The changes table includes products that disappeared and returned at the same price. Incomplete runs cannot establish an absence. Resizing to a phone keeps focus on the same product.
 - `doctor` checks that headless Chromium can start, including installations made with `playwright install --only-shell chromium`. The check opens no pages.
 - Reusing an HTTP scraper requests a complete page on each run so unchanged pages can still be parsed and archived.

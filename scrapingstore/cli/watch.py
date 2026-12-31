@@ -20,22 +20,53 @@ from scrapingstore.ledger.database import DatabaseManager
 from scrapingstore.report.generator import render_watch_report
 
 
+def _valid_receipts(db: sqlite3.Connection) -> bool:
+    """Delivery IDs must retain their text and compare byte for byte."""
+    expected = ("baseline", "target", "source_key", "kind")
+    columns = db.execute("PRAGMA table_info(delivered)").fetchall()
+    if [(row[5], row[1]) for row in columns] != list(enumerate(expected, 1)):
+        return False
+    for column in columns:
+        # SQLite checks for INT before the text affinity markers.
+        declaration = column[2].upper()
+        if "INT" in declaration or not any(t in declaration for t in ("CHAR", "CLOB", "TEXT")):
+            return False
+    # SQLite can select another unique index for the same conflict target.
+    # Every uniqueness constraint must distinguish all four delivery fields.
+    for (index,) in db.execute("SELECT name FROM pragma_index_list('delivered') WHERE [unique]"):
+        binary = db.execute(
+            "SELECT name FROM pragma_index_xinfo(?) WHERE key AND coll = 'BINARY' COLLATE NOCASE",
+            (index,),
+        )
+        if not set(expected).issubset(name for (name,) in binary):
+            return False
+    return True
+
+
 @contextmanager
 def _unseen(path: Path, alerts: list[Alert], preview: bool) -> Iterator[list[Alert]]:
     """Serialize competing deliveries and roll back receipts if output fails."""
     if preview or not alerts:
         yield alerts
         return
+    new_file = not path.exists()
     with closing(sqlite3.connect(path)) as db, db:
+        if new_file:
+            # Leave a valid empty schema if the very first output rolls back.
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS delivered (baseline TEXT, target TEXT, "
+                "source_key TEXT, kind TEXT, PRIMARY KEY (baseline, target, source_key, kind))"
+            )
         db.execute("BEGIN IMMEDIATE")
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS delivered (baseline TEXT, target TEXT, "
-            "source_key TEXT, kind TEXT, PRIMARY KEY (baseline, target, source_key, kind))"
-        )
+        if not _valid_receipts(db):
+            raise ValueError(
+                f"Invalid watch receipts in {path}. Restore the file or use --preview."
+            )
         fresh = []
         for alert in alerts:
             inserted = db.execute(
-                "INSERT OR IGNORE INTO delivered VALUES (?, ?, ?, ?)",
+                "INSERT INTO delivered (baseline, target, source_key, kind) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (baseline, target, source_key, kind) DO NOTHING",
                 (alert.old_run_id, alert.new_run_id, alert.source_key, alert.kind),
             )
             if inserted.rowcount:
