@@ -11,8 +11,9 @@ from urllib.parse import unquote, urlsplit
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
+from scrapingstore.analytics.watch import Alert
 from scrapingstore.ledger.models import Product
-from scrapingstore.report.generator import generate_dashboard
+from scrapingstore.report.generator import generate_dashboard, render_watch_report
 from scrapingstore.report.snapshot import ReportSnapshot
 
 
@@ -1244,3 +1245,46 @@ def test_clearing_a_filter_keeps_the_place(report_page, tmp_path):
     drop.click()
     clear.press("Escape")
     expect(drop).to_be_focused()
+
+
+def test_private_watch_report_filters_and_evidence_on_a_phone(report_page, tmp_path):
+    page = report_page
+    page.set_viewport_size({"width": 360, "height": 780})
+    baseline = {"run_id": "first-run", "started_at": "2026-03-01T10:00:00Z"}
+    target = {
+        "run_id": "second-run",
+        "started_at": "2026-03-02T10:00:00Z",
+        "source_name": "demo",
+        "scope": {"description": "all pages"},
+    }
+    alerts = [
+        Alert(
+            kind,
+            "url:https://example.test/" + "x" * 85,
+            "Same item",
+            "first-run",
+            "second-run",
+            999,
+            449,
+            "EUR",
+            "EUR",
+            "Out of Stock",
+            "In Stock",
+        )
+        for kind in ("price_drop", "restock")
+    ]
+    (tmp_path / "watch.html").write_text(
+        render_watch_report(baseline, target, alerts), encoding="utf-8"
+    )
+    page.goto("https://reports.test/watch.html")
+    expect(page.get_by_role("listitem")).to_have_count(2)
+    page.get_by_text("Price drops 1").click()
+    expect(page.get_by_role("listitem")).to_have_count(1)
+    expect(page.get_by_text("9.99 EUR → 4.49 EUR")).to_be_visible()
+    page.keyboard.press("ArrowRight")
+    expect(page.get_by_text("Out of Stock → In Stock")).to_be_visible()
+    expect(page.get_by_text("9.99 EUR → 4.49 EUR")).to_be_hidden()
+    page.get_by_text("Evidence runs").click()
+    expect(page.get_by_text("first-run")).to_be_visible()
+    expect(page.get_by_text("second-run")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

@@ -68,6 +68,10 @@ CODE_REVIEW.md
 !tests/fixtures/itch/*.xml
 *.log
 
+# Personal watch rules and local delivery history
+watchlist.toml
+*.seen.sqlite3*
+
 # Collection evidence (generated locally)
 data/runs/
 data/pytest-*/

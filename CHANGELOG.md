@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `scrapingstore watch` checks a local TOML watchlist against two saved runs for confirmed price drops and restocks. It includes evidence IDs, skips repeated alerts and can write a private offline HTML dashboard.
+
 ### Changed
 - **The report is quieter.** Fewer rules, no gradient, no accent borders or decorative icons, square bars, and each fact said once. The product table starts about 80-110 px higher on a desktop. Notes list the products last seen in the two newest runs, and the rest on request. Filters, search, hover crosshairs, CSV export and themes work as before.
 - **On a phone, the products come before the charts.** Below 760 px the charts per run follow the table, folded behind one button, and the table starts with 12 products. In the demo the first product is 584 px down a 390 px wide screen instead of 1,287 px. Wide screens keep the charts on top.

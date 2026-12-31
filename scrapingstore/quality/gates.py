@@ -7,6 +7,23 @@ from typing import Any, Dict, List, Optional, Sequence
 from scrapingstore.ledger.models import Product
 
 
+def coverage_gap(manifest: Dict[str, Any], require_pages: int = 0) -> Optional[str]:
+    """Why a run cannot stand for what its source held (None when it can): it did not
+    complete, or one of pages 1..require_pages has no products. Comparing with such a run
+    would report its missing products as gone, and their return as new. With require_pages
+    (the daily rule, as scripts/check_latest_run.py applies it) a degraded run, one whose
+    data failed the quality gate, does not count either."""
+    status = manifest.get("status")
+    if status != "complete" and (require_pages or status != "degraded"):
+        return f"run {status}"
+    pages = {page.get("page"): page for page in manifest.get("pages") or []}
+    for number in range(1, require_pages + 1):
+        page = pages.get(number) or {}
+        if page.get("status") != "success" or not page.get("products"):
+            return f"page {number} has no products"
+    return None
+
+
 def field_coverage(products: Sequence[Product]) -> Dict[str, float]:
     """Compute fill-rate ratios (0.0–1.0) across key extracted fields."""
     total = len(products)
