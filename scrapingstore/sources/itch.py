@@ -290,6 +290,12 @@ def _page_key(text: str) -> Optional[_PageKey]:
     return (scheme, credentials, canonical, port, parts.path or "/", parts.query)
 
 
+def product_page_key(text: Optional[str]) -> Optional[_PageKey]:
+    """Use the feed's page identity for credential-free product links across sources."""
+    key = _page_key(text) if text else None
+    return key if key and not key[1] else None
+
+
 def _is_web_url(text: str) -> bool:
     return _page_key(text) is not None
 

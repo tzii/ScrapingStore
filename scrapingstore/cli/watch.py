@@ -20,6 +20,29 @@ from scrapingstore.ledger.database import DatabaseManager
 from scrapingstore.report.generator import render_watch_report
 
 
+def _valid_receipts(db: sqlite3.Connection) -> bool:
+    """Delivery IDs must retain their text and compare byte for byte."""
+    expected = ("baseline", "target", "source_key", "kind")
+    columns = db.execute("PRAGMA table_info(delivered)").fetchall()
+    if [(row[5], row[1]) for row in columns] != list(enumerate(expected, 1)):
+        return False
+    for column in columns:
+        # SQLite checks for INT before the text affinity markers.
+        declaration = column[2].upper()
+        if "INT" in declaration or not any(t in declaration for t in ("CHAR", "CLOB", "TEXT")):
+            return False
+    # Constraints can override the columns' declared collations. Inspect the
+    # actual primary key rather than parsing the CREATE TABLE statement.
+    key = db.execute(
+        "SELECT x.name, x.coll FROM pragma_index_list('delivered') AS i "
+        "JOIN pragma_index_xinfo(i.name) AS x WHERE i.origin = 'pk' AND x.key = 1 "
+        "ORDER BY x.seqno"
+    ).fetchall()
+    return [(name, collation.upper()) for name, collation in key] == [
+        (name, "BINARY") for name in expected
+    ]
+
+
 @contextmanager
 def _unseen(path: Path, alerts: list[Alert], preview: bool) -> Iterator[list[Alert]]:
     """Serialize competing deliveries and roll back receipts if output fails."""
@@ -35,9 +58,7 @@ def _unseen(path: Path, alerts: list[Alert], preview: bool) -> Iterator[list[Ale
                 "source_key TEXT, kind TEXT, PRIMARY KEY (baseline, target, source_key, kind))"
             )
         db.execute("BEGIN IMMEDIATE")
-        columns = db.execute("PRAGMA table_info(delivered)").fetchall()
-        expected = ("baseline", "target", "source_key", "kind")
-        if [(row[5], row[1]) for row in columns] != list(enumerate(expected, 1)):
+        if not _valid_receipts(db):
             raise ValueError(
                 f"Invalid watch receipts in {path}. Restore the file or use --preview."
             )

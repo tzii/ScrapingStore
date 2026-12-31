@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from scrapingstore.analytics.watch import Watch, confirmed_alerts, read_watchlist
 from scrapingstore.cli.app import _persist_collection, app
+from scrapingstore.cli.watch import _unseen
 from scrapingstore.ledger.database import DatabaseManager
 from scrapingstore.ledger.models import Product
 from scrapingstore.report.generator import render_watch_report
@@ -438,3 +439,90 @@ def test_cli_refuses_damaged_or_incompatible_receipts_without_replaying(workspac
     assert path.read_bytes() == original
     assert len(json.loads(invoke("--preview", "--json"))["events"]) == 2
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("https://STUDIO.itch.io:443/game", "https://studio.itch.io/game"),
+        ("https://café.itch.io./game#about", "https://xn--caf-dma.itch.io/game"),
+        ("http://studio.itch.io:80?variant=red", "http://STUDIO.itch.io/?variant=red"),
+    ],
+)
+def test_equivalent_page_links_still_match_product_and_url_rule(before, after):
+    old, new = product(1200), product(900)
+    old.product_url, new.product_url = before, after
+    events = compare(old, new)
+    assert [event.product_url for event in events] == [after]
+    assert Watch(product_url=before).matches(new)
+
+
+@pytest.mark.parametrize("change", [":8443/game", "/Game", "/game?variant=other"])
+def test_distinct_pages_remain_distinct(change):
+    old, new = product(1200), product(900)
+    old.product_url = "https://studio.itch.io/game"
+    new.product_url = "https://studio.itch.io" + change
+    assert not Watch(product_url=old.product_url).matches(new)
+    assert not compare(old, new)
+
+
+@pytest.mark.parametrize(
+    ("source", "requested", "pages"),
+    [
+        ("store", 1, [{"page": 1, "status": "empty", "products": 1}]),
+        ("store", 2, [{"page": 1, "status": "success", "products": 1, "source_end": "false"}]),
+        ("store", 1, [{"page": 1, "status": "success", "products": 1, "outside_scope": 0}]),
+        (
+            "store",
+            2,
+            [
+                {"page": 1, "status": "success", "products": 1},
+                {"page": 2, "status": "success", "products": 0},
+            ],
+        ),
+        (
+            "itch",
+            2,
+            [
+                {"page": 1, "status": "success", "products": 1, "source_end": True},
+                {"page": 2, "status": "success", "products": 1, "outside_scope": True},
+            ],
+        ),
+    ],
+)
+def test_watch_rejects_contradictory_pages_and_out_of_scope_feed_evidence(source, requested, pages):
+    options = dict(source_name=source, scope={"requested_pages": requested}, pages=pages)
+    with pytest.raises(ValueError):
+        confirmed_alerts(
+            run(1, **options), run(2, **options), [product()], [product(100)], [Watch(title="*")]
+        )
+
+
+@pytest.mark.parametrize(
+    ("declaration", "key"),
+    [
+        ("TEXT COLLATE NOCASE", "source_key"),
+        ("TEXT", "source_key COLLATE NOCASE"),
+        ("INTEGER", "source_key"),
+        ("NUMERIC", "source_key"),
+    ],
+)
+def test_receipts_require_text_and_binary_primary_key_comparison(tmp_path, declaration, key):
+    path = tmp_path / "seen.sqlite3"
+    db = sqlite3.connect(path)
+    try:
+        db.execute(
+            f"CREATE TABLE delivered (baseline TEXT, target TEXT, source_key {declaration}, "
+            f"kind TEXT, PRIMARY KEY (baseline, target, {key}, kind))"
+        )
+    finally:
+        db.close()
+    original = path.read_bytes()
+    alerts = [compare(product(1000, sku=sku), product(500, sku=sku))[0] for sku in ("SKUx", "SKUX")]
+    assert alerts[0].source_key != alerts[1].source_key
+    with pytest.raises(ValueError, match="Invalid watch receipts"):
+        with _unseen(path, alerts, False) as fresh:
+            assert len(fresh) == 2
+    assert path.read_bytes() == original
+    with _unseen(tmp_path / "valid.sqlite3", alerts, False) as fresh:
+        assert fresh == alerts

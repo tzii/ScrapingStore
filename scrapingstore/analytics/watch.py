@@ -8,7 +8,6 @@ from datetime import datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -17,23 +16,12 @@ from scrapingstore.io_utils import as_utc
 from scrapingstore.ledger.models import Product
 from scrapingstore.quality.gates import coverage_gap
 from scrapingstore.sources.base import availability_signal
+from scrapingstore.sources.itch import product_page_key
 
 if sys.version_info >= (3, 11):
     import tomllib
 else:
     import tomli as tomllib
-
-
-def _product_link(value: str | None) -> str | None:
-    if not value:
-        return None
-    try:
-        url = urlsplit(value)
-        if url.scheme in ("http", "https") and url.hostname and not url.username:
-            return value
-    except ValueError:
-        pass
-    return None
 
 
 class Watch(BaseModel):
@@ -60,7 +48,7 @@ class Watch(BaseModel):
             != 1
         ):
             raise ValueError("choose exactly one of source_key, source_id, product_url or title")
-        if self.product_url and not _product_link(self.product_url):
+        if self.product_url and not product_page_key(self.product_url):
             raise ValueError("product_url must be an absolute HTTP(S) URL without credentials")
         if self.target_minor is not None and not self.currency:
             raise ValueError("target_minor requires a currency such as EUR")
@@ -72,7 +60,7 @@ class Watch(BaseModel):
         if self.title:
             return fnmatchcase(product.name.casefold(), self.title.casefold())
         if self.product_url:
-            return self.product_url == product.product_url
+            return product_page_key(self.product_url) == product_page_key(product.product_url)
         if self.source_id:
             return self.source_id == product.source_id
         return self.source_key == product.source_key
@@ -165,10 +153,17 @@ def _validate_coverage(run: dict[str, Any], requested: int | None) -> None:
 
     # Older, non-feed ledgers may only have a summary. When page evidence
     # exists, ignore speculative requests after the confirmed source end.
+    covered: list[dict[str, Any]] = []
     if "pages" in run:
         pages = run["pages"]
         if not isinstance(pages, list) or not all(isinstance(p, dict) for p in pages):
             raise ValueError("Invalid collection pages")
+        if any(
+            type(page.get(flag, False)) is not bool
+            for page in pages
+            for flag in ("source_end", "outside_scope")
+        ):
+            raise ValueError("Invalid collection page flags")
         covered = [p for p in pages if not p.get("outside_scope")]
         if not covered or any(
             page.get("status") not in ("success", "empty")
@@ -176,6 +171,7 @@ def _validate_coverage(run: dict[str, Any], requested: int | None) -> None:
             or type(page.get("page")) is not int
             or type(page.get("products")) is not int
             or page["products"] < 0
+            or (page["status"] == "empty") != (page["products"] == 0)
             for page in covered
         ):
             raise ValueError("Incomplete collection pages")
@@ -186,7 +182,9 @@ def _validate_coverage(run: dict[str, Any], requested: int | None) -> None:
             raise ValueError("Missing or repeated collection pages")
         if requested and len(covered) < requested and not covered[-1].get("source_end"):
             raise ValueError(f"Incomplete collection coverage: page {len(covered) + 1} missing")
-    if run["source_name"] == "itch" and (gap := coverage_gap(run, requested or 0)):
+    if run["source_name"] == "itch" and (
+        gap := coverage_gap({**run, "pages": covered}, requested or 0)
+    ):
         raise ValueError(f"Incomplete feed coverage: {gap}")
 
 
@@ -268,8 +266,9 @@ def confirmed_alerts(
         old, new = before[key], after[key]
         # A store can reuse a parent ID for several variants. Conflicting
         # product links make the pair ambiguous even under an exact ID rule.
-        old_link, new_link = _product_link(old.product_url), _product_link(new.product_url)
-        if old_link and new_link and old_link != new_link:
+        old_page = product_page_key(old.product_url)
+        new_page = product_page_key(new.product_url)
+        if old_page and new_page and old_page != new_page:
             continue
         matching = [rule for rule in rules if rule.matches(new)]
         drop = any(rule.crossed(old, new) for rule in matching)
@@ -297,7 +296,7 @@ def confirmed_alerts(
                         after_currency=new.currency,
                         before_stock=old.availability,
                         after_stock=new.availability,
-                        product_url=new_link,
+                        product_url=new.product_url if new_page else None,
                     )
                 )
     return alerts
