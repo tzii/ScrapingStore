@@ -8,6 +8,7 @@ from datetime import datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -16,12 +17,36 @@ from scrapingstore.io_utils import as_utc
 from scrapingstore.ledger.models import Product
 from scrapingstore.quality.gates import coverage_gap
 from scrapingstore.sources.base import availability_signal
-from scrapingstore.sources.itch import product_page_key
+from scrapingstore.sources.itch import product_page_key as itch_page_key
 
 if sys.version_info >= (3, 11):
     import tomllib
 else:
     import tomli as tomllib
+
+
+def _product_page_key(value: str | None, source_name: str = "") -> tuple[str | int, ...] | None:
+    """Only the itch feed establishes that fragments don't identify variants."""
+    if not value:
+        return None
+    if source_name == "itch":
+        return itch_page_key(value)
+    try:
+        url = urlsplit(value)
+        host, port = url.hostname, url.port
+    except ValueError:
+        return None
+    if (
+        url.scheme not in ("http", "https")
+        or not host
+        or url.username is not None
+        or "\\" in url.netloc
+        or any(c.isspace() for c in host)
+    ):
+        return None
+    if port is None:
+        port = 443 if url.scheme == "https" else 80
+    return url.scheme, host, port, url.path or "/", url.query, url.fragment
 
 
 class Watch(BaseModel):
@@ -48,7 +73,7 @@ class Watch(BaseModel):
             != 1
         ):
             raise ValueError("choose exactly one of source_key, source_id, product_url or title")
-        if self.product_url and not product_page_key(self.product_url):
+        if self.product_url and not _product_page_key(self.product_url):
             raise ValueError("product_url must be an absolute HTTP(S) URL without credentials")
         if self.target_minor is not None and not self.currency:
             raise ValueError("target_minor requires a currency such as EUR")
@@ -56,11 +81,14 @@ class Watch(BaseModel):
             raise ValueError("a stock-only rule needs restock = true and no price filters")
         return self
 
-    def matches(self, product: Product) -> bool:
+    def matches(self, product: Product, source_name: str = "") -> bool:
         if self.title:
             return fnmatchcase(product.name.casefold(), self.title.casefold())
         if self.product_url:
-            return product_page_key(self.product_url) == product_page_key(product.product_url)
+            selected = _product_page_key(self.product_url, source_name)
+            return selected is not None and selected == _product_page_key(
+                product.product_url, source_name
+            )
         if self.source_id:
             return self.source_id == product.source_id
         return self.source_key == product.source_key
@@ -180,6 +208,10 @@ def _validate_coverage(run: dict[str, Any], requested: int | None) -> None:
         covered.sort(key=lambda p: p["page"])
         if any(page["page"] != i for i, page in enumerate(covered, 1)):
             raise ValueError("Missing or repeated collection pages")
+        if (requested and len(covered) > requested) or any(
+            p.get("source_end") for p in covered[:-1]
+        ):
+            raise ValueError("Collection pages exceed the requested scope or confirmed source end")
         if requested and len(covered) < requested and not covered[-1].get("source_end"):
             raise ValueError(f"Incomplete collection coverage: page {len(covered) + 1} missing")
     if run["source_name"] == "itch" and (
@@ -260,17 +292,18 @@ def confirmed_alerts(
         (run.get("configuration") or {}).get("stock_source", "listing")
         for run in (old_run, new_run)
     ]
+    source_name = new_run["source_name"]
     alerts = []
     for change in diff["changes"]:
         key = change["source_key"]
         old, new = before[key], after[key]
         # A store can reuse a parent ID for several variants. Conflicting
         # product links make the pair ambiguous even under an exact ID rule.
-        old_page = product_page_key(old.product_url)
-        new_page = product_page_key(new.product_url)
+        old_page = _product_page_key(old.product_url, source_name)
+        new_page = _product_page_key(new.product_url, source_name)
         if old_page and new_page and old_page != new_page:
             continue
-        matching = [rule for rule in rules if rule.matches(new)]
+        matching = [rule for rule in rules if rule.matches(new, source_name)]
         drop = any(rule.crossed(old, new) for rule in matching)
         restock = (
             old.availability == "Out of Stock"

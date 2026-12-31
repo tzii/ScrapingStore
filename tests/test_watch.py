@@ -323,6 +323,39 @@ def test_same_pair_can_deliver_a_new_event_type_after_a_rule_change(workspace):
     assert [a["kind"] for a in second["events"]] == ["restock"]
 
 
+def test_fragment_selector_does_not_consume_another_shirts_receipt(workspace):
+    def shirt(color, price):
+        item = product(price, sku=color)
+        item.name = f"{color} shirt"
+        item.product_url = f"https://shop.example/shirt#variant={color}"
+        return item
+
+    db = DatabaseManager()
+    try:
+        db.init_db()
+        for day, blue_price in [(1, 2000), (2, 1000)]:
+            db.save_collection(
+                [shirt("red", 2000), shirt("blue", blue_price)],
+                run(day, count=2, source_name="jsonld"),
+            )
+    finally:
+        db.close()
+
+    def watch_color(color):
+        (workspace / "watchlist.toml").write_text(
+            f'[[watch]]\nproduct_url="https://shop.example/shirt#variant={color}"\n',
+            encoding="utf-8",
+        )
+        return json.loads(invoke("--json"))
+
+    red = watch_color("red")
+    blue = watch_color("blue")
+    assert red["events"] == []
+    assert [event["name"] for event in blue["events"]] == ["blue shirt"]
+    assert blue["already_seen"] == 0
+    assert watch_color("blue")["already_seen"] == 1
+
+
 def test_url_only_identity_is_matched_across_a_rename():
     old, new = product(1700, sku=None), product(950, sku=None)
     new.name = "Renamed"
@@ -449,21 +482,39 @@ def test_cli_refuses_damaged_or_incompatible_receipts_without_replaying(workspac
         ("http://studio.itch.io:80?variant=red", "http://STUDIO.itch.io/?variant=red"),
     ],
 )
-def test_equivalent_page_links_still_match_product_and_url_rule(before, after):
+def test_equivalent_itch_page_links_still_match_product_and_url_rule(before, after):
     old, new = product(1200), product(900)
     old.product_url, new.product_url = before, after
-    events = compare(old, new)
+    evidence = dict(source_name="itch", pages=[{"page": 1, "status": "success", "products": 1}])
+    events = confirmed_alerts(
+        run(1, **evidence), run(2, **evidence), [old], [new], [Watch(product_url=before)]
+    )
     assert [event.product_url for event in events] == [after]
-    assert Watch(product_url=before).matches(new)
+    assert Watch(product_url=before).matches(new, "itch")
 
 
-@pytest.mark.parametrize("change", [":8443/game", "/Game", "/game?variant=other"])
+@pytest.mark.parametrize(
+    "change", [":8443/game", "/Game", "/game?variant=other", "/game#variant=other"]
+)
 def test_distinct_pages_remain_distinct(change):
     old, new = product(1200), product(900)
     old.product_url = "https://studio.itch.io/game"
     new.product_url = "https://studio.itch.io" + change
     assert not Watch(product_url=old.product_url).matches(new)
     assert not compare(old, new)
+
+
+@pytest.mark.parametrize(("limit", "end"), [(1, False), (2, True)])
+def test_covered_pages_cannot_continue_beyond_the_limit_or_source_end(limit, end):
+    pages = [
+        {"page": 1, "status": "success", "products": 1, "source_end": end},
+        {"page": 2, "status": "success", "products": 1},
+    ]
+    options = dict(scope={"requested_pages": limit}, pages=pages)
+    with pytest.raises(ValueError):
+        confirmed_alerts(
+            run(1, **options), run(2, **options), [product()], [product(100)], [Watch(title="*")]
+        )
 
 
 @pytest.mark.parametrize(
@@ -496,6 +547,26 @@ def test_watch_rejects_contradictory_pages_and_out_of_scope_feed_evidence(source
         confirmed_alerts(
             run(1, **options), run(2, **options), [product()], [product(100)], [Watch(title="*")]
         )
+
+
+def test_receipts_reject_an_extra_case_insensitive_unique_index(tmp_path):
+    path = tmp_path / "seen.sqlite3"
+    alerts = [compare(product(1000, sku=sku), product(500, sku=sku))[0] for sku in ("SKUx", "SKUX")]
+    with _unseen(path, alerts[:1], False):
+        pass
+    db = sqlite3.connect(path)
+    try:
+        db.execute("CREATE UNIQUE INDEX same_key ON delivered(kind, source_key, target, baseline)")
+        with _unseen(path, alerts[:1], False) as fresh:
+            assert not fresh
+        db.execute(
+            "CREATE UNIQUE INDEX folded ON delivered(baseline, target, source_key COLLATE NOCASE, kind)"
+        )
+    finally:
+        db.close()
+    with pytest.raises(ValueError, match="Invalid watch receipts"):
+        with _unseen(path, alerts, False):
+            pass
 
 
 @pytest.mark.parametrize(

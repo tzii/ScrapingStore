@@ -31,16 +31,16 @@ def _valid_receipts(db: sqlite3.Connection) -> bool:
         declaration = column[2].upper()
         if "INT" in declaration or not any(t in declaration for t in ("CHAR", "CLOB", "TEXT")):
             return False
-    # Constraints can override the columns' declared collations. Inspect the
-    # actual primary key rather than parsing the CREATE TABLE statement.
-    key = db.execute(
-        "SELECT x.name, x.coll FROM pragma_index_list('delivered') AS i "
-        "JOIN pragma_index_xinfo(i.name) AS x WHERE i.origin = 'pk' AND x.key = 1 "
-        "ORDER BY x.seqno"
-    ).fetchall()
-    return [(name, collation.upper()) for name, collation in key] == [
-        (name, "BINARY") for name in expected
-    ]
+    # SQLite can select another unique index for the same conflict target.
+    # Every uniqueness constraint must distinguish all four delivery fields.
+    for (index,) in db.execute("SELECT name FROM pragma_index_list('delivered') WHERE [unique]"):
+        binary = db.execute(
+            "SELECT name FROM pragma_index_xinfo(?) WHERE key AND coll = 'BINARY' COLLATE NOCASE",
+            (index,),
+        )
+        if not set(expected).issubset(name for (name,) in binary):
+            return False
+    return True
 
 
 @contextmanager

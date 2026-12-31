@@ -291,7 +291,7 @@ def _page_key(text: str) -> Optional[_PageKey]:
 
 
 def product_page_key(text: Optional[str]) -> Optional[_PageKey]:
-    """Use the feed's page identity for credential-free product links across sources."""
+    """Compare credential-free itch feed links using the same rules as game_url."""
     key = _page_key(text) if text else None
     return key if key and not key[1] else None
 
