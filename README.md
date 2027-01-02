@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.9+-3776AB?style=flat&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
-![Version](https://img.shields.io/badge/Version-3.1.1-d4a843)
+![Version](https://img.shields.io/badge/Version-3.2.0-d4a843)
 
 **Collect product prices and stock from online stores, keep every run, and see what changed.**
 

@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.2.0] - 2027-01-02
+
 ### Added
 - `scrapingstore watch` checks a local TOML watchlist against two saved runs for confirmed price drops and restocks. It includes evidence IDs, skips repeated alerts and can write a private offline HTML dashboard.
 
